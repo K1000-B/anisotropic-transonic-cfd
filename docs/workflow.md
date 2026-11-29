@@ -53,11 +53,13 @@ Initial SU2 mesh + Reference CFD configuration + Adaptation configuration
                Repeat until all adaptation cycles are complete
 ```
 
-Native macOS Python performs path/config parsing, snapshots, extraction, adaptation, plots, CSV/PVD and provenance. Only CFD resolution executes in the existing container. The runner owns mount discovery, non-interactive activation, synchronous serial execution, logs and container lifecycle; orchestration reuses its read-only preflight helpers without duplicating start/stop logic. Already-running containers remain running; a container started for a solve is stopped before returning to host processing.
+Native macOS Python performs path/config parsing, snapshots, extraction, adaptation, plots, CSV/PVD and provenance. Only CFD resolution executes in the existing container. The runner owns mount discovery, non-interactive activation, synchronous MPI execution, logs and container lifecycle. Orchestration reuses its read-only preflight helpers. Already-running containers remain running. A container started for a solve is stopped before returning to host processing.
 
 The baseline solve uses `FLOW_ITER[0]`. The two explicit loops traverse cycles and their `SUBITER[c]` adaptations; every adaptation uses the latest mesh and its latest verified CFD restart. The new pair replaces the previous pair only after output checks. Cycle transitions preserve that pair and change only the requested cycle controls. The last adapted mesh also receives a CFD solve. No solution transfer is implemented; all solves start from configured reference initialisation with restart disabled. `ITER` is a maximum, not proof of iterative convergence.
 
 Each run records solver-reported convergence separately from remeshing status and scientific validation. A finite iteration-limited solution or valid stationary/iteration-limited remesh may proceed with an explicit record; missing/inconsistent/non-finite outputs stop execution. Collections/history are updated after accepted solves, and partial results are retained on failure/interruption. See the [user guide](../03_adaptive_workflow/README.md) for the complete configuration, output tree, limitations and future commands.
+
+The second refactoring's Mission 01 adds pass-level and marker histories and a separate host monitor. The workflow retains data in both live and headless modes. Graphical observers and figure exporters consume the retained files; their lifecycle is independent of the calculation. The explicit mission Git instruction keeps the reference and refactoring branches local. [Monitoring format and diagnostic definitions](remeshing-monitoring.md).
 
 Mission 03 permits static source review only: no Python execution, imports, compilation, tests/fixtures, Docker/SU2 commands, numerical results or dependency changes. Future testing and debugging require a separate session with the user. Preserve the existing LaTeX theory and local abandonment archive.
 

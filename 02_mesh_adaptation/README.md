@@ -33,7 +33,8 @@ No scalar/coordinate normalization or solution interpolation is performed. NPZ i
 mesh_adaptation(input_path, target_nodes, epsilon, p, h_min, h_max,
                 max_aspect_ratio, collapse_threshold, split_threshold,
                 max_iterations, output_path='adapted_mesh.su2', *,
-                diagnostics=None)
+                diagnostics=None, history_path=None, stage="standalone",
+                cycle=1, subiteration=1, on_remeshing=None)
 ```
 
 [mesh_adaptation.py](mesh_adaptation.py) consumes the seven-array NPZ and explicit metric/remeshing parameters, writes a new SU2 mesh and returns `converged`, `stationary` or `iteration_limit`. `p`, `target_nodes` and `max_iterations` are positive integers; lengths use mesh coordinate units, epsilon uses scalar-Hessian units, and edge thresholds are dimensionless metric lengths. Dependencies are NumPy and the standard library.
@@ -43,6 +44,8 @@ The existing method uses double P1 recovery, Hessian symmetrisation, absolute ei
 `target_nodes` is an indicative vertex budget: the actual mathematical target is `C_star = sqrt(3)/2 * target_nodes`. Bounding restores metric complexity; it neither imposes the final vertex count nor proves remeshing/spatial convergence. A stationary or iteration-limited valid mesh can be used, with its status explicitly retained.
 
 The optional `diagnostics` dictionary is a backward-compatible observation interface added in Mission 03. The internal `adapt_mesh(..., max_iterations, diagnostics=None)` forwards already computed final metric/physical quality statistics, metric-edge RMS deviation from one, short/long edge counts and frozen-edge violations; operation counts accumulate across passes. The public wrapper adds bounded complexity and relative complexity error. Neither return contract nor numerical choices change. No value is inferred from unavailable diagnostics.
+
+The optional `history_path` enables pass histories, boundary-marker statistics and the latest distribution snapshot. The CLI exposes this as `--history`. The workflow supplies the Euler/RANS stage, cycle and subiteration, and uses the optional phase callback when remeshing begins. [Indicator definitions and monitoring commands](../docs/remeshing-monitoring.md).
 
 ### Working mesh and fixed source metric
 
@@ -65,14 +68,14 @@ Run `.PROJECT_CFDvenv/bin/python -B -m unittest discover -s tests -v` from the r
 ## Docker CFD runner
 
 ```python
-run_simulation(mesh_path, config_path, *, log_path=None)
+run_simulation(mesh_path, config_path, *, log_path=None, n_cores=4)
 ```
 
-[run_simulation.py](run_simulation.py) requires an existing mesh and `.cfg` accessible through a writable bind mount of `su2-docker`. It returns `None`; SU2 writes into the configuration directory, subject to configured filenames. It uses only the standard library and the Docker CLI. It inspects the existing container, selects the most specific matching host bind mount, rejects read-only access, maps paths, creates a temporary local configuration and runs synchronous serial `SU2_CFD`.
+[run_simulation.py](run_simulation.py) requires an existing mesh and `.cfg` accessible through a writable bind mount of `su2-docker`. It returns `None`; SU2 writes into the configuration directory, subject to configured filenames. It uses only the standard library and the Docker CLI. It inspects the existing container, selects the most specific matching host bind mount, maps paths, creates a temporary local configuration and runs `SU2_CFD` synchronously through `mpirun`.
 
 If initially stopped, the container is started for the solve and stopped in `finally`. An already-running container is left running. Temporary launch configuration/PID markers are removed; scientific inputs and outputs are retained. Extraction/adaptation/plotting execute on the host, with no newly started container left running between solves. No image, mount, dependency or resource setting is changed.
 
-Mission 03 adds the documented non-interactive Python/MPI activation, optional terminal-plus-file output streaming, writable-mount checking and safe relative mesh naming for sibling workflow snapshots. On an exception, a unique invocation PID marker enables a guarded SIGTERM attempt against only the matching solver executable and working directory. A shutdown timeout is explicitly reported as unconfirmed; signal propagation and cleanup races require future Docker testing. Container start/stop failures may still require manual diagnosis. No MPI CFD parallelism or runtime timeout is introduced.
+The runner uses the documented non-interactive Python/MPI activation, optional terminal-plus-file output streaming, writable-mount checking and safe relative mesh naming for sibling workflow snapshots. On interruption, a unique invocation PID marker supports a guarded termination attempt. Full signal propagation and cleanup races remain unqualified.
 
 `log_path`, when supplied, must be a new file. The original two-argument call and CLI remain accepted. The runner makes no CFD-convergence claim from a zero exit code; the workflow inspects outputs, history and explicit solver messages. Non-interactive activation uses the container-specific path recorded in [environment.md](../docs/environment.md), not the high-level `SU2` Python package.
 

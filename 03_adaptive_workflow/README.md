@@ -1,8 +1,8 @@
 # Automated anisotropic CFD mesh adaptation
 
-[adaptive_workflow.py](adaptive_workflow.py) orchestrates the three [elementary programs](../02_mesh_adaptation/README.md). Source implementation and static review are complete. Subsequent user testing has reached the baseline CFD solve; [project status](../docs/project-status.md) records that evidence and the log-parser correction. Complete workflow integration, numerical validation and performance assessment remain pending. Mission 03 itself was source/documentation-only; the commands below were not executed during implementation.
+[adaptive_workflow.py](adaptive_workflow.py) orchestrates the three [elementary programs](../02_mesh_adaptation/README.md). It writes adaptation histories and can open a separate Matplotlib monitor with a CFD tab and a remeshing tab. Detailed figures are available from retained files and are generated automatically at workflow completion. [Monitoring guide](../docs/remeshing-monitoring.md). [Verification and measurements](../docs/monitoring-verification.md).
 
-## Future use
+## Launch
 
 From the checkout root, select the existing project environment and check its identity before executing project code, as required by [environment.md](../docs/environment.md):
 
@@ -27,26 +27,25 @@ Enter the adaptation configuration path:
 
 The mesh must be a readable `.su2` with 2D triangles and an `airfoil` boundary marker. After mesh validation, counts are printed. The `.cfg` is parsed and its solver printed before the adaptation `.cfg`/`.txt` is requested. Absolute/relative paths, `~`, spaces, quoted paths and terminal-escaped dragged paths are accepted without shell evaluation. Relative user paths refer to the launch directory; all outputs are located independently from the script's project root.
 
-After all inputs are valid, the future workflow automatically prints its schedule and starts the baseline solve, with no extra solver/output selection or confirmation prompt.
+After input validation, the workflow prints its schedule and starts the baseline solve.
 
 For non-interactive use, provide all three paths or none; partial argument lists are rejected:
 
 ```bash
-python 03_adaptive_workflow/adaptive_workflow.py \
-    /path/to/baseline.su2 \
-    /another/path/to/config.cfg \
-    /another/path/to/adaptation.cfg
+case_dir=04_euler_simulations/NACA0012_Harris_M0791_AOAm014
+python -B 03_adaptive_workflow/adaptive_workflow.py --monitor \
+    "$case_dir/baseline.su2" "$case_dir/config.cfg" "$case_dir/adaptation.cfg"
 ```
 
-These are placeholder paths, not provided cases. No example simulation case or standalone adaptation configuration is included.
+Use `--no-monitor` or omit the flag to run without a graphical window. The same histories and automatic figure exports are available in both modes.
 
 The importable interface is:
 
 ```python
-adaptive_workflow(mesh_path, config_path, adaptation_config_path)
+adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor=False)
 ```
 
-It returns the created run directory, never prompts, and propagates errors. Because numbered directories are preserved, callers can load the file with standard `importlib.util.spec_from_file_location`, then call the function using the designated host interpreter. Module import checks the host environment and loads the elementary functions, but starts no solver or interactive input. `PROJECT_ROOT` is derived from `__file__`; the elementary script directory is added explicitly to `sys.path`. No package framework or custom class is introduced.
+It returns the created run directory and propagates errors. Callers can load the file with standard `importlib.util.spec_from_file_location`, then call the function using the designated host interpreter. Module import checks the host environment and loads the elementary functions.
 
 ## Complete adaptation configuration
 
@@ -143,7 +142,7 @@ Explicit scalar `FILENAME`/`_FILE` options are handled; restart inputs are unuse
 
 A configuration already under the correct solver category reuses its first-level case directory. Inputs inside an existing `results` directory are rejected. Otherwise the original configuration directory supplies a sanitized case name; directly at a category root, its filename stem is used. Any existing name is preserved and a new suffixed case is reserved. Such new cases receive `baseline.su2`, `config.cfg`, `adaptation.cfg`, the exact `reference_config.cfg` and dependencies. Existing cases are not overwritten when inputs come from separate locations; each run holds the actual selected input snapshot.
 
-Run numbers are independent per case, increase beyond all existing `run_NNN` names and are reserved without overwriting. Future output structure is:
+Run numbers are independent per case, increase beyond all existing `run_NNN` names and are reserved without overwriting. Each run has the following layout.
 
 ```text
 case_name/
@@ -156,8 +155,11 @@ case_name/
     │   ├── adaptation.cfg
     │   ├── inputs/                         # when external files are used
     │   ├── run_manifest.json
+    │   ├── workflow_progress.json
     │   ├── adaptation_history.csv
     │   ├── adaptation.pvd
+    │   ├── monitoring.log
+    │   ├── monitoring/                     # asynchronous PDF, PNG and CSV reports
     │   ├── baseline/
     │   │   ├── mesh.su2
     │   │   ├── mesh.png
@@ -168,7 +170,9 @@ case_name/
     │   │   └── history.csv
     │   └── cycle_01/
     │       ├── cycle_01.pvd
-    │       ├── subiter_01/                 # same solve files, plus adaptation_input.npz
+    │       ├── remeshing_history.csv
+    │       ├── boundary_marker_history.csv
+    │       ├── subiter_01/                 # solve files, NPZ and remeshing_distributions.json
     │       └── subiter_02/
     └── run_002/
 ```
@@ -183,6 +187,8 @@ Each `mesh.png` uses Matplotlib's non-interactive Agg backend and the actual sup
 
 `adaptation_history.csv` appends one completed-step record, including baseline. It records solver/case/run, indices, sensor, budget and actual counts, target complexity, physical metric bounds, Lp/epsilon/aspect ratio, edge thresholds, remeshing pass/CFD iteration limits and status, extraction/adaptation/plot/CFD/total step timings, and relative mesh/restart/VTU paths. Optional already-computed diagnostics include bounded complexity/error, metric and physical min/median quality, metric-edge RMS, short/long edges, frozen boundary violations and cumulative split/collapse/swap/relocation counts. Baseline-inapplicable entries are blank. Additional columns retain actual inner iterations, reported convergence status and final history values. Times use `perf_counter`; CFD timing includes the runner's lifecycle and output streaming, and total workflow timing includes preparation/verification overhead.
 
+The monitor reads the native SU2 history and remeshing pass histories at approximately two-second intervals. It detects optional CFD fields, separates interior and boundary conformity, and keeps per-marker length data. The [monitoring guide](../docs/remeshing-monitoring.md) defines the indicators and gives live and headless commands.
+
 ## Failures, evidence and limitations
 
 Fresh solve directories prevent stale output acceptance. Every solve requires readable nonempty restart/VTU/history, a unique selected field, finite restart/history values, complete point IDs and matching restart coordinates. VTU XML prefix and mesh counts are screened without decoding binary payload; complete VTU/ParaView integrity remains unverified.
@@ -193,6 +199,6 @@ Log screening distinguishes explicit failure diagnostics and delimited numerical
 
 For `Edge leaves the source domain`, the remesher checks candidate-edge coverage before committing local edits, integrates segments contained in one source triangle directly, and shares canonical segment decomposition between length and midpoint calculations. Subsequent authorized testing reproduced a near-tangent segment failure and corrected inconsistent barycentric containment rules between point and interval evaluation. The same existing tolerance now applies to both; genuine uncovered-domain checks remain active. If a working-edge coverage failure persists, the error includes its operation, vertex IDs, boundary marker, endpoints and coverage gap for diagnosis. Unsupported proposed swap diagonals are rejected locally. See the [elementary program guide](../02_mesh_adaptation/README.md) for details and [project status](../docs/project-status.md) for actual integration evidence.
 
-The runner owns Docker preflight helpers, activation, execution and lifecycle. The workflow never starts/stops containers itself. A previously running container remains running to protect unrelated work. Failed/interrupted steps retain partial directories and a `failure.txt` when possible; no incomplete solve is registered or recorded as completed. Completed history/PVD entries remain available. There is no automatic resume, parallel solver dispatch, database or GUI. Filesystem failures between CSV/PVD updates may leave collections at different last-completed indices; prior XML remains valid, but cross-file publication is not transactional.
+The runner owns Docker preflight helpers, activation, execution and lifecycle. A previously running container remains running to protect unrelated work. Failed or interrupted steps retain partial directories and a `failure.txt` when possible. Completed history/PVD entries remain available, and a new invocation reserves a fresh run. Filesystem failures between CSV/PVD updates may leave collections at different last-completed indices.
 
-Pending checks include installed SU2 filenames/output groups and final-output behavior, selected scalar availability, non-interactive Docker/mount/signal handling, dependency-path coverage, full VTU readability, large-mesh remeshing/plot performance and end-to-end numerical behavior. No runtime success or convergence claim follows from implementation or static review. RANS routing supports only the same 2D triangular remesher; hybrid/quadrilateral boundary-layer adaptation is a later phase. Runtime testing and debugging must be a separate session with the user.
+See the [verification report](../docs/monitoring-verification.md) for the Euler MPI run and its limits. RANS routing supports the same 2D triangular remesher, and hybrid boundary-layer adaptation remains a later phase.

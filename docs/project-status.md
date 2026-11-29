@@ -2,6 +2,12 @@
 
 Last updated: 2026-11-29.
 
+## Second refactoring, Mission 01
+
+The local `refactor/mesh-adaptation-v2` branch adds per-pass and per-marker convergence diagnostics, an independent two-tab live monitor, and offline figure regeneration. The pre-existing MPI runner and case inputs are preserved on `refactor/high-performance-anisotropic-remesher` at `f3a5ae5`. Detailed figures are generated at workflow completion or on explicit request. Mesh adaptation decisions, boundary protection and stopping criteria remain the reference method. Mission 02 has not started.
+
+The 27 host tests pass. The full first 20-pass remesh from the unmodified Euler input produced the same ordered operation trace, metric arrays, SU2 mesh and termination status with and without the observer. The archived completed workflow `run_003` supplied the CFD replay. Real SU2 8.5.0 execution with four MPI ranks and live histories was exercised separately in `run_004`. The refinement used those saved data and the already-running calculation. The [verification report](monitoring-verification.md) records the run evidence, PNG/PDF exports and measured cost. [Monitoring guide](remeshing-monitoring.md).
+
 ## High-performance remesher branch
 
 The local `refactor/high-performance-anisotropic-remesher` branch implements and verifies the requested redesign. The pre-rewrite geometry, controls and source were recorded in `9cb7da17ca68d4e5de14d77ab58c0a7d9499958a` on `main` before branching. The redesign retains the triangular fixed-source P1 formulation and the workflow's public contracts. All input markers now receive immutable boundary protection. The previous baseline reference artifacts were moved byte-for-byte to `01_baseline_mesh/reference_old/` in the reference commit.
@@ -114,7 +120,7 @@ The proposed license for original code remains [MIT](https://choosealicense.com/
 
 ## Next actions
 
-1. Finish the bounded native SU2 interoperability check once the launch restriction is explicitly resolved. Preserve the original case settings and existing run records.
+1. Retain the Mission 01 CFD and mesh histories with their run manifests. Review scientific convergence and numerical adequacy separately.
 2. Assess solution and adaptation convergence, generic sensor output groups and interruption cleanup in the corresponding qualification sessions.
 3. Complete provenance/rights and license arbitration before applying a license. The high-level container Python package is not needed by the implemented executable runner; no repair is currently authorized.
 4. Check baseline geometry against candidate transonic experiments before selecting operating conditions; plan solution verification and uncertainty assessment separately. Hybrid RANS construction/adaptation and experimental validation remain later scientific phases.

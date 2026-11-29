@@ -30,6 +30,8 @@ The workflow adds fresh-start local configurations, ASCII restart/VTU/history ch
 
 The user-designated environment is `.PROJECT_CFDvenv/`, with system site-packages disabled. Interpreter identity and prefix were checked before execution. `pip check` reported no broken requirements. Imports of NumPy 2.5.5, Matplotlib 3.11.2 and Trimesh 5.2.2 passed; no scientific computation or figure was produced.
 
+Mission 01 uses the installed Matplotlib for an independent host GUI and headless PDFs and PNGs. The monitor uses the same verified project interpreter. It relies on an interactive backend for a live window, and uses Agg for figure exports. The remesher and its history writer require NumPy and the standard library. No environment or container dependency was added. The existing MPI CFD runner defaults to four ranks. [Monitoring verification](monitoring-verification.md).
+
 [Host package inventory](host-python-inventory.txt) records all 13 installed distributions with exact versions. It is an observed baseline, not a declaration that all packages are required, a portable lock file or complete wheel/build provenance. Define actual direct dependencies and a suitable lock when real code requires them. Check Python 3.14 support for each future dependency; compatibility of absent libraries is unproven.
 
 From the repository root, verify identity before project execution or installation:
@@ -102,7 +104,7 @@ docker exec -e PYTHONDONTWRITEBYTECODE=1 \
 
 This exact pattern passed both SU2 help and `python -B -c 'import pysu2'`. It needs no TTY, forwards arguments separately and returns the executed command's status. [Docker exec documentation](https://docs.docker.com/reference/cli/docker/container/exec/) describes its running-container requirement, inherited environment and working-directory option. The ignored local configuration must be recreated on another machine from its inspected mounts; it is intentionally not a public dependency.
 
-The implemented runner discovers mounted paths through container inspection, selects the solve directory with `--workdir`, sources the documented activation script and passes `SU2_CFD` and its temporary configuration as separate arguments. It runs serially; no MPI CFD launcher is added. Host orchestration retains configs/manifests, and optional runner logs stream simultaneously to the terminal. A unique PID marker supports a guarded interruption-cleanup attempt without stopping an initially running container. Full integration and interruption behavior remain unqualified; one user-run baseline does not qualify every lifecycle branch. Do not use interactive aliases or install host packages to repair container imports.
+The original runner used serial execution. The retained MPI runner discovers mounted paths through container inspection, selects the solve directory with `--workdir`, sources the documented activation script and launches `SU2_CFD` through `mpirun`. Host orchestration retains configs/manifests, and optional logs stream simultaneously to the terminal. A unique PID marker supports a guarded interruption-cleanup attempt for an initially running container. The [verification report](monitoring-verification.md) records the exercised paths.
 
 Verify every future option against the [SU2 8.5.0 template](https://github.com/su2code/SU2/blob/v8.5.0/config_template.cfg) and actual build when needed. The observed help agrees with the [8.5.0 main program](https://github.com/su2code/SU2/blob/v8.5.0/SU2_CFD/src/SU2_CFD.cpp); no numerical setting is prescribed.
 
