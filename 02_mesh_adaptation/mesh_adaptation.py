@@ -14,6 +14,7 @@ Only NumPy and the Python standard library are required.
 import argparse
 from math import cbrt, isfinite, sqrt
 from pathlib import Path
+from time import perf_counter
 
 import numpy as np
 
@@ -1262,6 +1263,13 @@ class Remesher:
         self.mesh, self.field = mesh, field
         self.collapse_threshold, self.split_threshold = collapse_threshold, split_threshold
         self.exact_field = isinstance(field, MetricField)
+        self.history = None
+        self.rejection_reason = "other"
+
+    def _reject(self, reason, result=None):
+        if self.history is not None:
+            self.rejection_reason = reason
+        return result
 
     def _edge_integral(self, key, changes):
         m = self.mesh
@@ -1311,8 +1319,7 @@ class Remesher:
         return {i: (*vertices.xy[i].tolist(), *vertices.metric[i].tolist())
                 for i in {i for face in connectivity for i in face} if i not in changes}
 
-    @staticmethod
-    def _candidate_geometry(connectivity, stencil, changes, reference, improve):
+    def _candidate_geometry(self, connectivity, stencil, changes, reference, improve):
         before, area, _ = reference
         cutoff = before+QUALITY_GAIN if improve else min(LOCAL_QUALITY, before)-QUALITY_GAIN
         geometry = stencil | {i: (*point, *metric) for i, (point, metric, _, _) in changes.items()}
@@ -1329,20 +1336,20 @@ class Remesher:
             signed = uy*wx-ux*wy
             u2, v2, w2 = ux*ux+uy*uy, vx*vx+vy*vy, wx*wx+wy*wy
             if signed <= GEOMETRY_RTOL*max(u2, v2, w2):
-                return None
+                return self._reject("geometry")
             xx, xy, yy = (am+bm+cm)/3, (an+bn+cn)/3, (ap+bp+cp)/3
             den = (xx*(ux*ux+vx*vx+wx*wx) + 2*xy*(ux*uy+vx*vy+wx*wy)
                    + yy*(uy*uy+vy*vy+wy*wy))
             determinant = xx*yy-xy*xy
             if determinant <= 0 or den <= 0:
-                return None
+                return self._reject("other")
             quality = QUALITY_FACTOR*signed*sqrt(determinant)/den
             if not isfinite(quality) or quality < cutoff or (improve and quality == cutoff):
-                return None
+                return self._reject("quality")
             areas.append(signed)
             qualities.append(quality)
         if abs(sum(areas)-area) > 1e-9*area:
-            return None
+            return self._reject("geometry")
         return areas, qualities
 
     @staticmethod
@@ -1384,25 +1391,28 @@ class Remesher:
                     continue
                 else:
                     integral = self._edge_integral(key, changes)
-                if (not isfinite(integral[0]) or integral[0] <= 0
-                        or (limit is not None and integral[0] > limit)):
-                    return None
+                if not isfinite(integral[0]) or integral[0] <= 0:
+                    return self._reject("other")
+                if limit is not None and integral[0] > limit:
+                    return self._reject("length")
                 integrals[key] = integral
-        except (ValueError, FloatingPointError):
-            return None
+        except ValueError:
+            return self._reject("support")
+        except FloatingPointError:
+            return self._reject("other")
         return integrals
 
     def _replace(self, old, new, changes, *, improve=False, guard=False, seeded=None, diagonal=None):
         reference = self._reference(old, guard)
         if not new:
-            return False
+            return self._reject("topology", False)
         stencil = self._geometry_stencil(new, changes)
         properties = self._candidate_geometry(new, stencil, changes, reference, improve)
         if properties is None:
             return False
         keys = self._candidate_topology(old, new)
         if keys is None:
-            return False
+            return self._reject("topology", False)
         integrals = self._candidate_integrals(keys, changes, reference[2], seeded or {})
         if integrals is None:
             return False
@@ -1414,14 +1424,14 @@ class Remesher:
                 return max(self.collapse_threshold-length, length-self.split_threshold, 0.)
 
             if violation(integrals[new_edge][0]) > violation(old_length)+QUALITY_GAIN:
-                return False
+                return self._reject("length", False)
         self.mesh.replace(old, new, properties, changes, integrals)
         return True
 
     def split(self, edge):
         m = self.mesh
         if m.edges.frozen[edge]:
-            return None
+            return self._reject("boundary")
         a, b = m.edges.endpoints[edge].tolist()
         owners = sorted(m.owners(edge))
         vertex = m.vertices.next_id()
@@ -1447,13 +1457,15 @@ class Remesher:
     def collapse(self, edge, fresh):
         m = self.mesh
         a, b = m.edges.endpoints[edge].tolist()
-        if m.vertices.protected[a] or m.vertices.protected[b] or a in fresh or b in fresh:
-            return False
+        if m.vertices.protected[a] or m.vertices.protected[b]:
+            return self._reject("boundary", False)
+        if a in fresh or b in fresh:
+            return self._reject("other", False)
         owners = set(m.owners(edge))
         opposite = {i for face in owners for i in m.triangles.nodes[face].tolist()
                     if i != a and i != b}
         if m.neighbors(a) & m.neighbors(b) != opposite:
-            return False
+            return self._reject("topology", False)
         patch = m.vertex_triangles[a] | m.vertex_triangles[b]
         new = [tuple(a if i == b else i for i in m.triangles.nodes[face].tolist())
                for face in sorted(patch-owners)]
@@ -1466,7 +1478,7 @@ class Remesher:
     def swap(self, edge):
         m = self.mesh
         if m.edges.frozen[edge]:
-            return False
+            return self._reject("boundary", False)
         a, b = m.edges.endpoints[edge].tolist()
         owners = sorted(m.owners(edge))
         t = m.triangles.nodes[owners[0]].tolist()
@@ -1475,7 +1487,7 @@ class Remesher:
         d = next(i for i in u if i != a and i != b)
         diagonal = edge_key(c, d)
         if c == d or diagonal in m.edge_ids:
-            return False
+            return self._reject("topology", False)
         if t[(t.index(a)+1) % 3] != b:
             c, d = d, c
         # Positive orientation of both new triangles verifies convexity.
@@ -1500,7 +1512,7 @@ class Remesher:
     def relocate(self, i):
         m = self.mesh
         if m.vertices.protected[i]:
-            return False
+            return self._reject("boundary", False)
         neighbors = sorted(m.neighbors(i))
         keys = [edge_key(i, j) for j in neighbors]
         v, t = m.vertices, m.triangles
@@ -1527,6 +1539,7 @@ class Remesher:
             try:
                 packed, triangle = self.field.sample(point, hint)
             except ValueError:
+                self._reject("support")
                 continue
             changes = {i: (point, packed, triangle, -1)}
             properties = self._candidate_geometry(connectivity, stencil, changes, reference, True)
@@ -1535,10 +1548,16 @@ class Remesher:
             integrals = self._candidate_integrals(keys, changes, reference[2], {})
             if integrals is None:
                 continue
+            old_metric = None
+            if self.history is not None and i not in self.history.fresh:
+                old_metric = v.metric[i].tolist()
             m.set_vertex(i, changes[i])
             t.area[owners], t.quality[owners] = properties
             for key, integral in integrals.items():
                 m.save_integration(m.edge_ids[key], integral)
+            if old_metric is not None:
+                displacement = _quadratic(old_metric, point[0]-x, point[1]-y)
+                self.history.displacements.append(sqrt(max(displacement, 0.)))
             return True
         return False
 
@@ -1559,23 +1578,39 @@ class MeshAdaptation:
                 float(quality.min()), float(np.median(quality)),
                 float(np.sqrt(np.mean((lengths-1)**2))))
 
-    def run(self, max_iterations, diagnostics):
+    def run(self, max_iterations, diagnostics, *, history=None, started=None):
         m, r = self.mesh, self.remesher
         e, v = m.edges, m.vertices
         totals = dict(split_count=0, collapse_count=0, swap_count=0, relocation_count=0)
         status = 'iteration_limit'
         short, long, qmin, qmed, error = self.statistics()
         print(f'Initial: nodes={len(v)}, short={short}, long={long}, Qmedian={qmed:.4f}', flush=True)
+        if history is not None:
+            elapsed = perf_counter()-started
+            history.start(m)
+            history.record(m, r, 0, elapsed, "initial")
         for iteration in range(1, max_iterations+1):
             fresh = set()
             n_split = n_collapse = n_swap = n_move = 0
+            active_history = history if history is not None and history.active else None
+            r.history = active_history
+            if active_history is not None:
+                pass_started = perf_counter()
+                active_history.begin_pass()
+                active_history.fresh = fresh
 
             ids = e.ids()
             eligible = ids[(e.length[ids] > r.split_threshold) & ~e.frozen[ids]]
+            if active_history is not None:
+                active_history.eligible["split"] = len(eligible)
+                active_history.blocked["split"] = int(np.count_nonzero(
+                    (e.length[ids] > r.split_threshold) & e.frozen[ids]))
             eligible = eligible[np.argsort(-e.length[eligible], kind='stable')]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] > r.split_threshold:
                     vertex = r.split(edge)
+                    if active_history is not None:
+                        active_history.attempt("split", vertex is not None, r.rejection_reason)
                     if vertex is not None:
                         fresh.add(vertex)
                         n_split += 1
@@ -1584,22 +1619,43 @@ class MeshAdaptation:
             # An edge ID can be reused during any topology phase. Snapshot
             # its generation as well as its slot and recheck before editing.
             eligible = ids[~v.protected[e.endpoints[ids]].any(axis=1)]
+            if active_history is not None:
+                active_history.eligible["collapse"] = int(np.count_nonzero(
+                    e.length[eligible] < r.collapse_threshold))
+                active_history.blocked["collapse"] = int(np.count_nonzero(
+                    (e.length[ids] < r.collapse_threshold)
+                    & v.protected[e.endpoints[ids]].any(axis=1)))
             eligible = eligible[np.argsort(e.length[eligible], kind='stable')]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] < r.collapse_threshold:
-                    n_collapse += r.collapse(edge, fresh)
+                    accepted = r.collapse(edge, fresh)
+                    n_collapse += accepted
+                    if active_history is not None:
+                        active_history.attempt("collapse", accepted, r.rejection_reason)
 
             ids = e.ids()
             eligible = ids[~e.frozen[ids]]
+            if active_history is not None:
+                active_history.eligible["swap"] = len(eligible)
+                active_history.blocked["swap"] = len(ids)-len(eligible)
             a, b = e.endpoints[eligible].T
             eligible = eligible[np.lexsort((b, a))]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation:
-                    n_swap += r.swap(edge)
+                    accepted = r.swap(edge)
+                    n_swap += accepted
+                    if active_history is not None:
+                        active_history.attempt("swap", accepted, r.rejection_reason)
 
             ids = v.ids()
+            if active_history is not None:
+                active_history.eligible["relocation"] = len(ids)-len(m.protected)
+                active_history.blocked["relocation"] = len(m.protected)
             for vertex in ids[~v.protected[ids]].tolist():
-                n_move += r.relocate(vertex)
+                accepted = r.relocate(vertex)
+                n_move += accepted
+                if active_history is not None:
+                    active_history.attempt("relocation", accepted, r.rejection_reason)
 
             m.validate()
             short, long, qmin, qmed, error = self.statistics()
@@ -1612,11 +1668,16 @@ class MeshAdaptation:
                   f'Qmedian={qmed:.4f}, edge_RMS={error:.4f}', flush=True)
             if short == 0 and long == 0 and qmin >= FINAL_QUALITY:
                 status = 'converged'
-                break
-            if n_split+n_collapse+n_swap+n_move == 0:
+            elif n_split+n_collapse+n_swap+n_move == 0:
                 status = 'stationary'
+            if active_history is not None:
+                pass_status = "running" if status == "iteration_limit" and iteration < max_iterations else status
+                active_history.record(m, r, iteration, perf_counter()-pass_started, pass_status,
+                                      (n_split, n_collapse, n_swap, n_move))
+            if status != 'iteration_limit':
                 break
 
+        r.history = None
         m.validate(check_fans=True)
         points, triangles, edges, tags = m.export()
         coords = points[triangles]
@@ -1655,9 +1716,12 @@ def adapt_mesh(
     collapse_threshold,
     split_threshold,
     max_iterations,
-    diagnostics=None
+    diagnostics=None,
+    *,
+    history=None
 ):
     """Perform the prescribed remeshing passes with fixed source metrics."""
+    started = perf_counter() if history is not None else None
     field = getattr(metric_at, '__self__', None)
     if (not isinstance(field, MetricField) or metric_length != field.length
             or metric_midpoint != field.midpoint
@@ -1666,7 +1730,10 @@ def adapt_mesh(
         field = _CallbackMetric(metric_at, metric_length, metric_midpoint)
     mesh = Mesh(source_points, source_triangles, boundary_edges, boundary_tags, boundary_nodes, field)
     remesher = Remesher(mesh, field, collapse_threshold, split_threshold)
-    return MeshAdaptation(mesh, remesher).run(max_iterations, diagnostics)
+    adaptation = MeshAdaptation(mesh, remesher)
+    if history is None:
+        return adaptation.run(max_iterations, diagnostics)
+    return adaptation.run(max_iterations, diagnostics, history=history, started=started)
 
 
 # ============================================================
@@ -1776,7 +1843,12 @@ def mesh_adaptation(
     max_iterations,
     output_path='adapted_mesh.su2',
     *,
-    diagnostics=None
+    diagnostics=None,
+    history_path=None,
+    stage="standalone",
+    cycle=1,
+    subiteration=1,
+    on_remeshing=None
 ):
     """
     Construct the optimal bounded metric and adapt the mesh.
@@ -2021,6 +2093,18 @@ def mesh_adaptation(
     # 9.9. Anisotropic remeshing
     # --------------------------------------------------------
 
+    history_options = {}
+    if history_path is not None:
+        from remeshing_history import RemeshingHistory
+
+        history_options["history"] = RemeshingHistory(
+            history_path, Path(output_path).with_name("remeshing_distributions.json"),
+            stage=stage, cycle=cycle, subiteration=subiteration, target_nodes=target_nodes,
+            target_complexity=C_star, optimal_complexity=C_optimal, bounded_complexity=C_bounded,
+            quality_threshold=FINAL_QUALITY,
+        )
+    if on_remeshing is not None:
+        on_remeshing()
     result = adapt_mesh(
         points,
         triangles,
@@ -2033,7 +2117,8 @@ def mesh_adaptation(
         collapse_threshold,
         split_threshold,
         max_iterations,
-        diagnostics=diagnostics
+        diagnostics=diagnostics,
+        **history_options
     )
 
     (
@@ -2132,6 +2217,8 @@ def main():
         default='adapted_mesh.su2'
     )
 
+    parser.add_argument('--history', dest='history_path', type=Path,
+                        help='Append pass diagnostics to this CSV file.')
     args = parser.parse_args()
 
     try:
