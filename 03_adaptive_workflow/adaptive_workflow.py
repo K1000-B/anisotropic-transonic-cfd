@@ -36,7 +36,7 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(PROJECT_ROOT / "02_mes
 from extract_solution import (
     extract_solution, match_scalar_field, read_restart_field, read_su2_mesh,
 )
-from mesh_adaptation import bounded_metric, mesh_adaptation, triangle_geometry
+from mesh_adaptation import MeshValidationError, bounded_metric, mesh_adaptation, triangle_geometry
 from run_simulation import (
     CONTAINER_NAME, N_CORES, host_to_container_path, inspect_container, run_simulation,
 )
@@ -735,7 +735,9 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
     run = create_run_directory(case)
     location = "input snapshot preparation"
     progress = WorkflowProgress(run, solver, started)
-    progress.update(actual_nodes=len(mesh_data[0]))
+    progress.update(actual_nodes=len(mesh_data[0]), total_cycles=len(parameters["SUBITER"]),
+                    total_steps=sum(parameters["SUBITER"]), max_passes=parameters["REMESH_MAX_ITER"],
+                    flow_iteration_limit=parameters["FLOW_ITER"][0])
     if monitor:
         progress.launch()
     try:
@@ -818,7 +820,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                 directory.mkdir()
                 progress.update(cycle=cycle, subiteration=subiteration, step=global_step,
                                 directory=directory.relative_to(run).as_posix(), phase="extraction",
-                                target_nodes=budget, actual_nodes=nodes, cfd_status="pending")
+                                target_nodes=budget, actual_nodes=nodes, cfd_status="pending",
+                                remeshing_status="pending", flow_iteration_limit=parameters["FLOW_ITER"][c])
                 step_started = time.perf_counter()
                 print("\n" + "=" * 60 + f"\nCYCLE {cycle}/{len(parameters['SUBITER'])} - "
                       f"SUBITERATION {subiteration}/{parameters['SUBITER'][c]}\n" + "=" * 60)
@@ -842,7 +845,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
 
                 def mark_remeshing():
                     nonlocal remeshing_started
-                    progress.update(phase="remeshing")
+                    progress.update(phase="remeshing", remeshing_status="running")
                     remeshing_started = time.perf_counter()
 
                 status = mesh_adaptation(
@@ -857,10 +860,14 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                 )
                 adaptation_time = time.perf_counter() - timer
                 total_remeshing_time += time.perf_counter() - remeshing_started
-                progress.update(phase="post-processing", remeshing_seconds=total_remeshing_time)
+                progress.update(phase="post-processing", remeshing_seconds=total_remeshing_time,
+                                remeshing_status=status)
                 if status not in ("converged", "stationary", "iteration_limit"):
                     raise ValueError(f"Unknown remeshing status: {status}")
-                adapted_data = validate_mesh(new_mesh)
+                try:
+                    adapted_data = validate_mesh(new_mesh)
+                except ValueError as error:
+                    raise MeshValidationError(str(error)) from error
                 nodes, triangles = len(adapted_data[0]), len(adapted_data[1])
                 del adapted_data
                 if status != "converged":
@@ -918,7 +925,6 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                       f"Total step runtime: {step_time:.3f} s\nStep completed.", flush=True)
 
             progress.update(completed_cycles=cycle)
-            progress.launch("--export", str(cycle))
 
         print("\n" + "=" * 60 + "\nWORKFLOW COMPLETED\n" + "=" * 60)
         print(f"CFD solver: {solver}\nSimulation case: {case.name}\nRun identifier: {run.name}\n"
@@ -930,13 +936,16 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
               f"Final CFD solution: {vtu}\nGlobal ParaView animation: {run / 'adaptation.pvd'}\n"
               f"Workflow history: {run / 'adaptation_history.csv'}", flush=True)
         progress.update(phase="complete", status="completed")
-        progress.launch("--export", "workflow")
+        progress.launch("--export", "all")
         return run
     except BaseException as error:
         # KeyboardInterrupt is deliberately included; retain every partial file.
         # Cleanup of a solver/container is exclusively the runner's concern.
         message = f"Workflow stopped at {location}: {type(error).__name__}: {error}\nResults retained: {run}\n"
-        progress.update(status="interrupted" if isinstance(error, KeyboardInterrupt) else "failed")
+        failure = {"status": "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"}
+        if isinstance(error, MeshValidationError):
+            failure["remeshing_status"] = "invalid_mesh"
+        progress.update(**failure)
         print(message, file=sys.stderr, flush=True)
         try:
             (run / "failure.txt").write_text(message, encoding="utf-8")

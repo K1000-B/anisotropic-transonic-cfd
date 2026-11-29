@@ -31,6 +31,10 @@ GEOMETRY_RTOL = 64*np.finfo(float).eps
 QUALITY_FACTOR = 2*sqrt(3)
 
 
+class MeshValidationError(ValueError):
+    """The working mesh failed an existing topology or geometry check."""
+
+
 # ============================================================
 # 1. INPUT AND SOURCE MESH GEOMETRY
 # ============================================================
@@ -1009,7 +1013,7 @@ class Mesh:
             raise ValueError('Boundary tags and edges are not aligned.')
         self.boundaries = {edge_key(a, b) for a, b in self.boundary_edges.tolist()}
         if len(self.boundaries) != len(self.boundary_edges):
-            raise ValueError('Duplicate marked boundary edge.')
+            raise MeshValidationError('Duplicate marked boundary edge.')
         self.protected = np.union1d(self.boundary_edges.ravel(), boundary_nodes)
         self.protected_points = points[self.protected].copy()
 
@@ -1048,7 +1052,7 @@ class Mesh:
         e.center_metric[:ne] = np.nan
         e.frozen[:ne] = False
         if {tuple(row) for row in edges[owners[:, 1] < 0].tolist()} != self.boundaries:
-            raise ValueError('Boundary markers do not match mesh connectivity.')
+            raise MeshValidationError('Boundary markers do not match mesh connectivity.')
         for key in self.boundaries:
             e.frozen[self.edge_ids[key]] = True
 
@@ -1058,7 +1062,7 @@ class Mesh:
         for i, (a, b, c) in enumerate(connectivity):
             key = tuple(sorted((a, b, c)))
             if key in secondary:
-                raise ValueError('Duplicate source triangles.')
+                raise MeshValidationError('Duplicate source triangles.')
             secondary.add(key)
             self.vertex_triangles[a].add(i)
             self.vertex_triangles[b].add(i)
@@ -1066,7 +1070,7 @@ class Mesh:
         del secondary, connectivity
         if isinstance(field, MetricField):
             if np.any(np.diff(field.fan_offsets) == 0):
-                raise ValueError('Isolated source vertex.')
+                raise MeshValidationError('Isolated source vertex.')
             vertices.metric[:n] = field.metrics
             vertices.hint[:n] = field.fan_triangles[field.fan_offsets[:-1]]
             e.support[:ne] = owners[:, 0]
@@ -1095,19 +1099,19 @@ class Mesh:
         edges, faces = e.ids(), t.ids()
         lengths = e.length[edges]
         if not np.all(np.isfinite(lengths) & (lengths > 0)):
-            raise ValueError('Invalid working edge metric length.')
+            raise MeshValidationError('Invalid working edge metric length.')
         if not np.all((t.area[faces] > 0) & np.isfinite(t.quality[faces]) & (t.quality[faces] > 0)):
-            raise ValueError('Invalid working triangle orientation or metric quality.')
+            raise MeshValidationError('Invalid working triangle orientation or metric quality.')
         owners = e.owners[edges]
         if (np.any(owners[:, 0] < 0)
                 or not np.array_equal(owners[:, 1] < 0, e.frozen[edges])):
-            raise ValueError('Invalid working edge ownership or boundary connectivity.')
+            raise MeshValidationError('Invalid working edge ownership or boundary connectivity.')
         if not np.all(t.active[owners[owners >= 0]]) or not np.all(v.active[t.nodes[faces]]):
-            raise ValueError('Inactive ownership or triangle vertex.')
+            raise MeshValidationError('Inactive ownership or triangle vertex.')
         if not np.array_equal(v.xy[self.protected], self.protected_points):
-            raise ValueError('A protected vertex moved.')
+            raise MeshValidationError('A protected vertex moved.')
         if abs(float(t.area[faces].sum())-self.original_area) > 1e-9*self.original_area:
-            raise ValueError('Physical domain area changed.')
+            raise MeshValidationError('Physical domain area changed.')
         if check_fans:
             self._validate_fans(faces)
 
@@ -1126,7 +1130,7 @@ class Mesh:
         counts = np.bincount(flat_nodes, minlength=self.vertices.size)
         vertices = self.vertices.ids()
         if np.any(counts[vertices] == 0):
-            raise ValueError('Isolated working vertex.')
+            raise MeshValidationError('Isolated working vertex.')
         starts = np.full(self.vertices.size, -1, dtype=np.int64)
         source_faces = np.repeat(faces, 3)
         starts[flat_nodes] = source_faces
@@ -1140,12 +1144,12 @@ class Mesh:
             face = current[remaining]
             position = t.nodes[face] == remaining[:, None]
             if not np.all(position.any(axis=1)):
-                raise ValueError('Inconsistent triangle adjacency.')
+                raise MeshValidationError('Inconsistent triangle adjacency.')
             following = successor[face, position.argmax(axis=1)]
             steps += 1
             finished = (following < 0) | (following == starts[remaining])
             if np.any((counts[remaining] == steps) != finished):
-                raise ValueError('Non-manifold vertex fan or inconsistent triangle winding.')
+                raise MeshValidationError('Non-manifold vertex fan or inconsistent triangle winding.')
             current[remaining] = following
             remaining = remaining[~finished]
 
@@ -2101,7 +2105,7 @@ def mesh_adaptation(
             history_path, Path(output_path).with_name("remeshing_distributions.json"),
             stage=stage, cycle=cycle, subiteration=subiteration, target_nodes=target_nodes,
             target_complexity=C_star, optimal_complexity=C_optimal, bounded_complexity=C_bounded,
-            quality_threshold=FINAL_QUALITY,
+            quality_threshold=FINAL_QUALITY, max_passes=max_iterations,
         )
     if on_remeshing is not None:
         on_remeshing()

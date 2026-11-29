@@ -53,6 +53,9 @@ def main():
     parser.add_argument('--profile', action='store_true')
     parser.add_argument('--history', action='store_true', help='Record pass diagnostics.')
     parser.add_argument('--live-monitor', action='store_true', help='Open the live monitor during measurement.')
+    parser.add_argument('--monitor-script', type=Path,
+                        default=ROOT / '03_adaptive_workflow/workflow_monitor.py',
+                        help='Monitor implementation to use with --live-monitor.')
     parser.add_argument('--trace', action='store_true', help='Hash ordered remesher decisions.')
     parser.add_argument('--case-controls', type=Path,
                         help='Use first-cycle controls from an existing adaptation configuration.')
@@ -150,8 +153,7 @@ def main():
     monitor_log = None
     if args.live_monitor:
         monitor_log = (args.workdir / 'monitor.log').open('w', encoding='utf-8')
-        monitor = subprocess.Popen([sys.executable, '-B',
-                                    str(ROOT / '03_adaptive_workflow/workflow_monitor.py'),
+        monitor = subprocess.Popen([sys.executable, '-B', str(args.monitor_script),
                                     str(args.workdir)], stdout=monitor_log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
     start = perf_counter()

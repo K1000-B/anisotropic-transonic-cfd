@@ -18,7 +18,9 @@ from test_remesher import ROOT, domain, state
 import adaptive_workflow as workflow
 from mesh_adaptation import FINAL_QUALITY, MeshAdaptation
 from remeshing_history import OPERATIONS, REASONS, RemeshingHistory, append_rows, edge_statistics
-from workflow_monitor import GrowingCSV, RunData, cfd_columns, cycle_records, workflow_records
+from workflow_monitor import (
+    GrowingCSV, LiveDashboard, RunData, ScreenTiming, cfd_columns, cycle_records, workflow_records,
+)
 
 
 def make_history(directory):
@@ -150,7 +152,7 @@ class MonitorTests(unittest.TestCase):
             path = Path(work) / "history.csv"
             stream = GrowingCSV()
             self.assertEqual(stream.read(path), [])
-            path.write_bytes(b'"Inner_Iter", "rms[Rho]", "CL"\r\n0,-3.1,0.2\r\n1,-4')
+            path.write_bytes(b'"Inner_Iter",   "rms[Rho]"   , "CL"  \r\n0,-3.1,0.2\r\n1,-4')
             self.assertEqual(stream.read(path), [{"Inner_Iter": "0", "rms[Rho]": "-3.1", "CL": "0.2"}])
             with path.open("ab") as output:
                 output.write(b'.2,0.3\r\n2,-5\r\n3,-6,0.4\r\n')
@@ -169,6 +171,51 @@ class MonitorTests(unittest.TestCase):
         self.assertIsNone(columns["energy"])
         self.assertIsNone(cfd_columns(fields)["iteration_time"])
         self.assertIsNone(cfd_columns(fields + ["Time(sec)"], "HISTORY_OUTPUT=(ITER_TIME)")["iteration_time"])
+
+    def test_screen_timing_reads_complete_numeric_samples_once(self):
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "su2.log"
+            path.write_text("| Inner_Iter | Time(sec) | CL |\n| 0 | 0.4 | 0.2 |\n| 5 | 0.")
+            timing = ScreenTiming()
+            self.assertAlmostEqual(timing.read(path), .4)
+            with path.open("a") as output:
+                output.write("2 | 0.2 |\n| Summary | irrelevant | - |\n")
+            self.assertAlmostEqual(timing.read(path), .3)
+            self.assertAlmostEqual(timing.read(path), .3)
+
+    def test_live_tabs_follow_phase_and_retain_manual_selection(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+
+        with tempfile.TemporaryDirectory() as work:
+            run = Path(work)
+            status = run / "workflow_progress.json"
+            status.write_text(json.dumps(dict(directory=".", phase="CFD", status="completed")))
+            fig = Figure(figsize=(13.2, 7.6))
+            FigureCanvasAgg(fig)
+            live = LiveDashboard(fig, RunData(run))
+            live.refresh()
+            self.assertEqual([button.label.get_text() for button in live.buttons], ["CFD", "Remeshing"])
+            self.assertEqual(live.view, 0)
+            self.assertEqual(len(live.axes), 3)
+            axes = live.axes
+            live.refresh()
+            self.assertIs(live.axes, axes)
+            status.write_text(json.dumps(dict(directory=".", phase="remeshing", status="completed")))
+            live.refresh()
+            self.assertEqual(live.view, 1)
+            self.assertEqual(len(live.axes), 3)
+            self.assertEqual(live.axes[1].get_ylim(), (0., 1.))
+            live.select(0)
+            live.refresh()
+            self.assertEqual(live.view, 0)
+            status.write_text(json.dumps(dict(directory=".", phase="post-processing", status="completed",
+                                              remeshing_status="invalid_mesh")))
+            live.refresh()
+            self.assertEqual(live.view, 0)
+            live.resume_following()
+            self.assertEqual(live.view, 1)
+            self.assertIn("Invalid mesh", live.warning.get_text())
 
     def test_subiterations_and_cycles_join_independent_histories(self):
         with tempfile.TemporaryDirectory() as work:
@@ -220,6 +267,38 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(progress["phase"], "CFD")
                 self.assertIn("KeyboardInterrupt", (run / "failure.txt").read_text())
 
+    def test_workflow_requests_detailed_exports_once_at_completion(self):
+        case = next((ROOT / "04_euler_simulations").glob("NACA*"))
+        mesh = workflow.validate_mesh(case / "baseline.su2")
+
+        def verified(_mesh, directory, _sensor, _iterations):
+            return (directory / "restart_flow.csv", directory / "flow.vtu",
+                    {"cfd_convergence_status": "converged_by_solver_report"})
+
+        def adapted(**options):
+            options["on_remeshing"]()
+            return "stationary"
+
+        with (tempfile.TemporaryDirectory() as work,
+              patch.object(workflow, "inspect_container", return_value={"State": {"Running": False}}),
+              patch.object(workflow, "host_to_container_path"),
+              patch.object(workflow, "resolve_case_directory", return_value=Path(work)),
+              patch.object(workflow, "validate_mesh", return_value=mesh),
+              patch.object(workflow, "plot_mesh"),
+              patch.object(workflow, "run_simulation"),
+              patch.object(workflow, "verify_cfd_outputs", side_effect=verified),
+              patch.object(workflow, "resolve_sensor_name", return_value="Mach"),
+              patch.object(workflow, "extract_solution"),
+              patch.object(workflow, "mesh_adaptation", side_effect=adapted),
+              patch.object(workflow.WorkflowProgress, "launch") as launch,
+              redirect_stdout(io.StringIO())):
+            run = workflow.adaptive_workflow(case / "baseline.su2", case / "config.cfg",
+                                             case / "adaptation.cfg")
+            progress = json.loads((run / "workflow_progress.json").read_text())
+            self.assertEqual(progress["completed_cycles"], progress["total_cycles"])
+            self.assertEqual(progress["status"], "completed")
+            launch.assert_called_once_with("--export", "all")
+
     def test_headless_exports_and_live_fallback(self):
         with tempfile.TemporaryDirectory() as work:
             directory = Path(work)
@@ -229,12 +308,12 @@ class MonitorTests(unittest.TestCase):
                                                     started=perf_counter())
             command = [sys.executable, "-B", str(ROOT / "03_adaptive_workflow/workflow_monitor.py"),
                        str(directory)]
-            env = dict(os.environ, MPLBACKEND="Agg")
+            env = dict(os.environ, MPLBACKEND="Agg", MPLCONFIGDIR=str(directory / "matplotlib"))
             live = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(live.returncode, 1)
             self.assertIn("requires an interactive", live.stderr)
             subprocess.run([*command, "--export"], env=env, check=True, capture_output=True, timeout=30)
-            for stem in ("remeshing", "distributions"):
+            for stem in ("remeshing", "distributions", "rejections"):
                 self.assertTrue((directory / "monitoring" / f"{stem}.pdf").read_bytes().startswith(b"%PDF"))
                 self.assertTrue((directory / "monitoring" / f"{stem}.png").read_bytes().startswith(b"\x89PNG"))
 

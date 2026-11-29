@@ -64,11 +64,12 @@ class RemeshingHistory:
     """Write committed arrays and event counts without updating numerical caches."""
 
     def __init__(self, path, snapshot, *, stage, cycle, subiteration, target_nodes,
-                 target_complexity, optimal_complexity, bounded_complexity, quality_threshold):
+                 target_complexity, optimal_complexity, bounded_complexity, quality_threshold,
+                 max_passes=None):
         self.path = Path(path)
         self.snapshot = Path(snapshot)
         self.context = dict(stage=stage, cycle=cycle, subiteration=subiteration,
-                            target_nodes=target_nodes, target_complexity=target_complexity,
+                            target_nodes=target_nodes, max_passes=max_passes, target_complexity=target_complexity,
                             optimal_metric_complexity=optimal_complexity,
                             bounded_metric_complexity=bounded_complexity,
                             complexity_relative_error=abs(bounded_complexity - target_complexity)
