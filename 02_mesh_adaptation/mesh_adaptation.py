@@ -567,6 +567,16 @@ def build_metric_field(points, triangles, M):
 
     cells = defaultdict(list)
 
+    # A barycentric coordinate may be as small as -BARY_TOL at a point
+    # accepted by metric_at. In 2D this can extend an axis-aligned triangle
+    # box by at most 2*BARY_TOL times its span in that coordinate. Pad the
+    # search boxes consistently; this is only a broad-phase search filter.
+    box_lower = x.min(axis=1)
+    box_upper = x.max(axis=1)
+    box_padding = 2 * BARY_TOL * (box_upper - box_lower)
+    box_lower = np.nextafter(box_lower - box_padding, -np.inf)
+    box_upper = np.nextafter(box_upper + box_padding, np.inf)
+
     def cell(x):
 
         return np.clip(
@@ -578,11 +588,11 @@ def build_metric_field(points, triangles, M):
     # Register each source triangle in all cells intersected
     # by its axis-aligned bounding box.
 
-    for T, vertices in enumerate(x):
+    for T in range(len(triangles)):
 
-        first = cell(vertices.min(axis=0))
+        first = cell(box_lower[T])
 
-        last = cell(vertices.max(axis=0))
+        last = cell(box_upper[T])
 
         for i in range(first[0], last[0] + 1):
 
@@ -596,24 +606,40 @@ def build_metric_field(points, triangles, M):
 
     def candidates(a, b):
 
-        first = cell(np.minimum(a, b))
+        segment_lower = np.minimum(a, b)
 
-        last = cell(np.maximum(a, b))
+        segment_upper = np.maximum(a, b)
 
-        ids = set()
+        first = cell(segment_lower)
 
-        for i in range(first[0], last[0] + 1):
+        last = cell(segment_upper)
 
-            for j in range(first[1], last[1] + 1):
+        if np.array_equal(first, last):
 
-                ids.update(
-                    cells.get((i, j), ())
-                )
+            # Each cell list is already unique and ordered by triangle ID.
+            ids = np.asarray(cells.get(tuple(first), ()), dtype=int)
 
-        return np.asarray(
-            sorted(ids),
-            dtype=int
+        else:
+
+            found = set()
+
+            for i in range(first[0], last[0] + 1):
+
+                for j in range(first[1], last[1] + 1):
+
+                    found.update(cells.get((i, j), ()))
+
+            ids = np.asarray(sorted(found), dtype=int)
+
+        # A short near-airfoil edge can share a coarse grid cell with thousands
+        # of unrelated triangles. Reject nonoverlapping boxes before computing
+        # barycentric coordinates; actual containment is still checked below.
+        overlap = (
+            np.all(box_upper[ids] >= segment_lower, axis=1)
+            & np.all(box_lower[ids] <= segment_upper, axis=1)
         )
+
+        return ids[overlap]
 
     # --------------------------------------------------------
     # 4.4. Compute barycentric coordinates
@@ -725,7 +751,8 @@ def build_metric_field(points, triangles, M):
         in the source mesh.
 
         Inside each triangle, each barycentric weight is affine
-        in t. Its nonnegativity defines a linear constraint on t.
+        in t. The same w >= -BARY_TOL containment rule as metric_at
+        defines a linear constraint on t.
 
         Intersect the three constraints with [0,1].
 
@@ -797,16 +824,17 @@ def build_metric_field(points, triangles, M):
             dtype=bool
         )
 
-        # Intersect the interval with each barycentric
-        # nonnegativity constraint.
+        # Use the SAME barycentric tolerance as point containment. Imposing
+        # exact zero here turns harmless endpoint roundoff into a false gap,
+        # amplified by division by a nearly tangential barycentric slope.
 
         for k in range(3):
 
             w, delta = w0[:, k], dw[:, k]
 
-            up = delta > BARY_TOL
+            up = delta > 0.0
 
-            down = delta < -BARY_TOL
+            down = delta < 0.0
 
             flat = ~(up | down)
 
@@ -814,29 +842,15 @@ def build_metric_field(points, triangles, M):
 
             lo[up] = np.maximum(
                 lo[up],
-                -w[up] / delta[up]
+                (-BARY_TOL - w[up]) / delta[up]
             )
 
             hi[down] = np.minimum(
                 hi[down],
-                -w[down] / delta[down]
+                (-BARY_TOL - w[down]) / delta[down]
             )
 
         valid &= hi > lo
-
-        # Nodal q values are positive.
-        # q varies affinely in each source triangle.
-
-        qnodes = np.einsum(
-            'i,nkij,j->nk',
-            d,
-            nodal_metrics[ids],
-            d
-        )
-
-        q0 = np.sum(w0*qnodes, axis=1)
-
-        dq = np.sum(dw*qnodes, axis=1)
 
         # Sort the intervals according to their position
         # along the edge.
@@ -871,12 +885,32 @@ def build_metric_field(points, triangles, M):
 
             start = covered
 
-            # Evaluate the affine integrand at both ends
-            # of the current interval.
+            # Apply the same roundoff-only weight cleanup as metric_at.
+            # All accepted intervals satisfy the barycentric containment
+            # tolerance; no metric is assigned to a genuine uncovered gap.
+            # Nonnegative normalized weights also avoid cancellation between
+            # large extrapolated q0 and t*dq on small source triangles.
 
-            qa = q0[k] + start*dq[k]
+            weights = (
+                w0[k][None, :]
+                + np.array([start, end])[:, None] * dw[k][None, :]
+            )
 
-            qb = q0[k] + end*dq[k]
+            weights = np.maximum(weights, 0.0)
+
+            weights /= weights.sum(axis=1, keepdims=True)
+
+            # Only triangles actually traversed need a metric integrand;
+            # the spatial search can return many irrelevant candidates.
+
+            qnodes = np.einsum(
+                'i,kij,j->k',
+                d,
+                nodal_metrics[ids[k]],
+                d
+            )
+
+            qa, qb = weights @ qnodes
 
             L = integrate(
                 qa,
@@ -1941,7 +1975,16 @@ def adapt_mesh(
 
         old_length = L(e)
 
-        new_length = L(edge_key(c, d))
+        # c-d is a proposed diagonal, not an accepted working edge. Reject a
+        # proposal without source-metric support; retain hard failures for the
+        # existing edge e and for committed-mesh statistics.
+        try:
+
+            new_length = metric_length(points[c], points[d])
+
+        except (ValueError, FloatingPointError):
+
+            return False
 
         def violation(length):
             """Measure the distance from the admissible length interval."""
