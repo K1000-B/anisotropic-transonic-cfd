@@ -7,6 +7,7 @@ import importlib.util
 import json
 from pathlib import Path
 import platform
+import pstats
 import resource
 import sys
 from time import perf_counter
@@ -48,6 +49,8 @@ def main():
     workload.add_argument('--input', type=Path, help='Retained Euler first-cycle input')
     parser.add_argument('--passes', type=int, default=2)
     parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--distributions', action='store_true',
+                        help='Save source tensors and independently evaluate final distributions')
     args = parser.parse_args()
     args.workdir.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location('benchmark_implementation', args.module)
@@ -65,7 +68,7 @@ def main():
         with np.load(args.input) as archive:
             arrays = dict(archive)
         # The reference permits editing a marker named outlet. Protect the
-        # same geometry by using an opaque marker for both implementations.
+        # same geometry by merging outlet into the existing farfield marker.
         arrays['boundary_tags'] = np.where(arrays['boundary_tags'] == 'outlet',
                                            'farfield', arrays['boundary_tags'])
         arrays['boundary_nodes'] = np.unique(arrays['boundary_edges'])
@@ -75,6 +78,37 @@ def main():
     input_count = len(arrays['points'])
     input_hash = hashlib.sha256(input_path.read_bytes()).hexdigest()
     del arrays
+    observations = {}
+    if args.distributions:
+        build = module.build_metric_field
+        adapt = module.adapt_mesh
+
+        def watch_field(points, triangles, metric):
+            observations['tensors'] = metric
+            return build(points, triangles, metric)
+
+        def watch_mesh(*positional, **keywords):
+            result = adapt(*positional, **keywords)
+            observations['mesh'] = result
+            observations['functions'] = positional[5:7]
+            return result
+
+        module.build_metric_field = watch_field
+        module.adapt_mesh = watch_mesh
+
+    if args.profile and hasattr(module, 'MeshAdaptation'):
+        run = module.MeshAdaptation.run
+
+        def watch_run(self, *positional):
+            result = run(self, *positional)
+            field = self.remesher.field
+            observations['counters'] = dict(metric_evaluations=field.evaluations,
+                segment_queries=field.segment_queries, point_fallbacks=field.point_fallbacks,
+                segment_fallbacks=field.segment_fallbacks, edge_cache_reads=self.mesh.cache_reads,
+                initial_analytical_edges=len(field.edges))
+            return result
+
+        module.MeshAdaptation.run = watch_run
     diagnostics = {}
     profiler = cProfile.Profile()
     start = perf_counter()
@@ -93,10 +127,34 @@ def main():
     result = dict(seconds=elapsed, peak_rss_bytes=rss, initial_nodes=input_count,
                   input_sha256=input_hash, passes=args.passes, target_nodes=target,
                   status=status, diagnostics=diagnostics, python=platform.python_version(),
-                  numpy=np.__version__, machine=platform.machine(), profiled=args.profile)
-    (args.workdir / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+                  numpy=np.__version__, machine=platform.machine(), profiled=args.profile,
+                  implementation_sha256=hashlib.sha256(args.module.read_bytes()).hexdigest())
     if args.profile:
         profiler.dump_stats(args.workdir / 'profile.prof')
+        functions = ('triangle_geometry', 'incident_triangles', 'recover_hessian',
+                     'regularised_curvature', 'optimal_metric', 'bounded_metric',
+                     'build_metric_field', '_edge_topology', 'adapt_mesh',
+                     'metric_at', 'metric_cached', 'candidates', 'sample', 'segment',
+                     'metric_length', 'edge_pieces', '_walk', '_clip', 'split',
+                     'collapse', 'swap', 'relocate', 'patch_valid', '_candidate_geometry',
+                     '_candidate_topology', '_candidate_integrals', 'statistics')
+        result['profile'] = {
+            name: dict(calls=calls, self_seconds=own, inclusive_seconds=total)
+            for (file, _, name), (_, calls, own, total, _) in pstats.Stats(profiler).stats.items()
+            if Path(file) == args.module.resolve() and name in functions
+        }
+        result.update(observations.get('counters', {}))
+    (args.workdir / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
+    if args.distributions:
+        points, triangles, _, _, _ = observations['mesh']
+        metric_at, length = observations['functions']
+        pairs = np.sort(triangles[:, [[0, 1], [1, 2], [2, 0]]], axis=2).reshape(-1, 2)
+        edges = np.unique(pairs, axis=0)
+        lengths = [length(points[a], points[b]) for a, b in edges]
+        metrics = {tuple(x): metric_at(x) for x in points}
+        qualities = [module.metric_quality(x, lambda p: metrics[tuple(p)]) for x in points[triangles]]
+        np.savez(args.workdir / 'distributions.npz', tensors=observations['tensors'],
+                 metric_lengths=lengths, metric_qualities=qualities)
 
 
 if __name__ == '__main__':

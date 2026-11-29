@@ -2,7 +2,15 @@
 
 Last updated: 2026-11-29.
 
-## Current state
+## High-performance remesher branch
+
+The local `refactor/high-performance-anisotropic-remesher` branch implements and verifies the requested redesign. The pre-rewrite geometry, controls and source were recorded in `9cb7da17ca68d4e5de14d77ab58c0a7d9499958a` on `main` before branching. The redesign retains the triangular fixed-source P1 formulation and the workflow's public contracts. All input markers now receive immutable boundary protection. The previous baseline reference artifacts were moved byte-for-byte to `01_baseline_mesh/reference_old/` in the reference commit.
+
+Sixteen host tests pass. The retained Euler Mach workload and the largest paired synthetic workload exceeded 10×, and a larger synthetic run completed within the memory budget. Host extraction, remeshing, SU2-format export and reread were verified. Native SU2 integration remains pending because automatic review blocked the proposed bounded solver execution under the earlier SU2 launch restriction. [Benchmark methods, measurements and verification limits](remesher-benchmark.md) own the evidence.
+
+The branch stays local under the mission's Git instructions. A case input mesh change that appeared after branching was preserved outside the implementation commits.
+
+## State before the remesher rewrite
 
 Initialization, historical runtime qualification and baseline generation are complete. The user selected NACA 0012. Its stage contains native reusable geometry, a parametric triangular C-layout, a specialized verifier and a reviewed reference snapshot (7154 nodes, 13702 triangles). Gmsh coherence, quantitative geometry/topology/quality checks, native SU2 export comparison and visual inspection passed; default MSH regeneration was byte-identical. These previously established results are preserved. Details and limitations are owned by `01_baseline_mesh/README.md`.
 
@@ -106,7 +114,7 @@ The proposed license for original code remains [MIT](https://choosealicense.com/
 
 ## Next actions
 
-1. Keep remeshing and SU2 stopped unless the user requests a new scientific/testing session. The current request is Git publication/integration only. Review case assumptions, retained evidence, convergence and compute budget before further simulations.
-2. Verify the elementary numerical operations independently and assess complete workflow behavior/performance before drawing solution or adaptation-convergence conclusions. Confirm large-mesh feasibility, generic sensor output groups and interruption cleanup.
+1. Finish the bounded native SU2 interoperability check once the launch restriction is explicitly resolved. Preserve the original case settings and existing run records.
+2. Assess solution and adaptation convergence, generic sensor output groups and interruption cleanup in the corresponding qualification sessions.
 3. Complete provenance/rights and license arbitration before applying a license. The high-level container Python package is not needed by the implemented executable runner; no repair is currently authorized.
 4. Check baseline geometry against candidate transonic experiments before selecting operating conditions; plan solution verification and uncertainty assessment separately. Hybrid RANS construction/adaptation and experimental validation remain later scientific phases.
