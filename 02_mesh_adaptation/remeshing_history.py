@@ -84,14 +84,20 @@ class RemeshingHistory:
     def begin_pass(self):
         self.attempts = Counter()
         self.rejections = Counter()
+        self.population_attempts = Counter()
+        self.population_rejections = Counter()
         self.blocked = Counter()
         self.eligible = Counter()
         self.displacements = []
 
-    def attempt(self, operation, accepted, reason):
+    def attempt(self, operation, accepted, reason, population=None):
         self.attempts[operation] += 1
         if not accepted:
             self.rejections[operation, reason] += 1
+        if population is not None:
+            self.population_attempts[population, operation] += 1
+            if not accepted:
+                self.population_rejections[population, operation, reason] += 1
 
     def record(self, mesh, remesher, pass_number, elapsed, status, accepted=(0, 0, 0, 0)):
         if not self.active:
@@ -163,6 +169,19 @@ class RemeshingHistory:
                   "the metric length thresholds.", flush=True)
         if remesher.tracker is not None:
             row.update(remesher.tracker.last)
+        else:
+            from remeshing_populations import statistics
+
+            row.update(statistics(mesh, low, high, self.quality_threshold))
+        for population in ("pure_interior", "boundary_influenced"):
+            for operation in OPERATIONS:
+                attempts = self.population_attempts[population, operation]
+                rejected = {reason: self.population_rejections[population, operation, reason]
+                            for reason in REASONS}
+                row.update(prefixed(population+"_"+operation, dict(
+                    attempted=attempts, rejected=sum(rejected.values()),
+                    accepted=attempts-sum(rejected.values()),
+                    **{"rejected_"+reason: count for reason, count in rejected.items()})))
 
         nodes = t.nodes[face_ids]
         a, b, c = v.xy[nodes].transpose(1, 0, 2)

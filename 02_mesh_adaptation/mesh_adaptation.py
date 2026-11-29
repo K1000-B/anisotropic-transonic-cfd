@@ -1757,6 +1757,9 @@ class MeshAdaptation:
             r.history = active_history
             r.fresh = fresh
             if active_history is not None:
+                from remeshing_populations import OperationPopulations
+
+                populations = OperationPopulations(m)
                 pass_started = perf_counter()
                 active_history.begin_pass()
                 r.displacements = active_history.displacements
@@ -1779,9 +1782,12 @@ class MeshAdaptation:
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] > r.split_threshold:
                     boundary_split = bool(e.frozen[edge])
+                    population = populations.population("split", edge) if active_history is not None else None
                     vertex = r.split(edge)
                     if active_history is not None:
-                        active_history.attempt("split", vertex is not None, r.rejection_reason)
+                        active_history.attempt("split", vertex is not None, r.rejection_reason, population)
+                        if boundary_split and vertex is not None:
+                            populations.split(vertex)
                         if boundary_split:
                             active_history.attempt("boundary_split", vertex is not None, r.rejection_reason)
                     if tracker is not None and vertex is None:
@@ -1809,10 +1815,14 @@ class MeshAdaptation:
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] < r.collapse_threshold:
                     kind = r.collapse_kind(edge) if r.boundary_collapse else "collapse"
+                    population = populations.population("collapse", edge) if active_history is not None else None
+                    endpoints = e.endpoints[edge].tolist() if active_history is not None else None
                     accepted = r.collapse(edge, fresh)
                     n_collapse += accepted
                     if active_history is not None:
-                        active_history.attempt("collapse", accepted, r.rejection_reason)
+                        active_history.attempt("collapse", accepted, r.rejection_reason, population)
+                        if accepted:
+                            populations.collapse(endpoints)
                         if kind != "collapse":
                             active_history.attempt(kind, accepted, r.rejection_reason)
                     if kind != "collapse":
@@ -1829,10 +1839,11 @@ class MeshAdaptation:
             eligible = eligible[np.lexsort((b, a))]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation:
+                    population = populations.population("swap", edge) if active_history is not None else None
                     accepted = r.swap(edge)
                     n_swap += accepted
                     if active_history is not None:
-                        active_history.attempt("swap", accepted, r.rejection_reason)
+                        active_history.attempt("swap", accepted, r.rejection_reason, population)
 
             ids = v.ids()
             free = ids[~v.protected[ids]]
@@ -1840,10 +1851,11 @@ class MeshAdaptation:
                 active_history.eligible["relocation"] = len(free)
                 active_history.blocked["relocation"] = len(ids)-len(free)
             for vertex in free.tolist():
+                population = populations.population("relocation", vertex) if active_history is not None else None
                 accepted = r.relocate(vertex)
                 n_move += accepted
                 if active_history is not None:
-                    active_history.attempt("relocation", accepted, r.rejection_reason)
+                    active_history.attempt("relocation", accepted, r.rejection_reason, population)
 
             m.validate()
             short, long, qmin, qmed, error = self.statistics()

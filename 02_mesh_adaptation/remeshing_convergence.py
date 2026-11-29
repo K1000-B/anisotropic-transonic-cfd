@@ -107,6 +107,7 @@ class ConvergenceTracker:
         blocked &= violated & ~exempt
         feasible_defects = violated & correctable[ids] & ~blocked
         unresolved = violated & ~exempt
+        self.exempt, self.blocked = exempt, blocked
         selected = ~exempt
         n = int(np.count_nonzero(selected))
         distances = np.asarray(displacements)
@@ -128,6 +129,9 @@ class ConvergenceTracker:
             constrained_violation_rms=float(np.sqrt(np.mean(violation[selected]**2))) if n else None,
             constrained_violation_max=float(violation[selected].max()) if n else None,
         )
+        from remeshing_populations import statistics
+
+        self.last.update(statistics(mesh, self.low, self.high, self.quality_threshold, exempt, blocked))
         if self.settings is not None and pass_number:
             self.window.append((
                 self.last["constrained_conformity"], self.last["constrained_violation_rms"],
