@@ -2,7 +2,7 @@
 
 Scientific project investigating Hessian-based anisotropic triangular mesh adaptation for transonic airfoil shock capture, followed by an assessment of viscous effects and boundary-layer resolution.
 
-**Status:** a native parametric NACA 0012 baseline mesh was generated and geometrically verified (7154 nodes, 13702 triangles). Three elementary Python programs and an automated solve/extract/adapt orchestrator are present. Mission 03 implementation and static source review are complete. Subsequent user testing reached the baseline CFD solve and exposed a log-parser false positive, now corrected in source. Complete workflow integration, numerical validation and experimental validation remain pending. See [project status](docs/project-status.md) for the evidence boundaries.
+**Status:** a native parametric NACA 0012 baseline mesh was generated and geometrically verified (7154 nodes, 13702 triangles). Three elementary Python programs, an automated orchestrator, seven analytical metric regressions and an [exploratory Euler case](04_euler_simulations/NACA0012_Harris_M0791_AOAm014/README.md) are present. Log-screening and metric-coverage fixes have targeted test evidence. Complete workflow verification, numerical uncertainty assessment and experimental validation remain pending. See [project status](docs/project-status.md) for the evidence boundaries.
 
 ## Scientific approach
 
@@ -20,6 +20,7 @@ The sequence is theoretical analysis and code verification, Euler solution/adapt
 | [05_rans_simulations](05_rans_simulations/README.md) | RANS case inputs and the equivalent ignored results organization |
 | [06_experimental_validation](06_experimental_validation/README.md) | Experimental comparison, provenance and uncertainty; no dataset/result yet |
 | `docs/` | Durable scientific, environment, workflow and status documentation |
+| `tests/` | Self-contained analytical regressions for metric integration and source-domain coverage |
 | `local/` | Ignored machine settings and preserved historical local archives |
 | `runs/`, `outputs/` | Ignored baseline/other generated artifacts and derived report outputs |
 

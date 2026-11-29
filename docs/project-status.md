@@ -1,6 +1,6 @@
 # Project status and decisions
 
-Last updated: 2026-11-28.
+Last updated: 2026-11-29.
 
 ## Current state
 
@@ -12,14 +12,14 @@ Three elementary Python programs are present in stage 02 (`1fa3b8b`). That commi
 | --- | --- |
 | Baseline mesh generation | Previously generated and geometrically verified; evidence retained |
 | Existing extraction implementation | Present; source unchanged in Mission 03 |
-| Existing mesh adaptation implementation | Present; diagnostics and source-domain safeguards; repair pending execution |
+| Existing mesh adaptation implementation | Targeted roundoff regression repaired; seven analytical tests pass; complete verification pending |
 | Existing Docker CFD runner | Present; minimal launch/log/mount/interruption compatibility changes |
-| Automated adaptive workflow | User rerun passed baseline screening/extraction; stopped in the first remesh |
+| Automated adaptive workflow | Subsequent local history records eight adapted solves; interrupted at cycle 3/subiteration 3; convergence not established |
 | Repository documentation | Updated for actual interfaces and architecture |
-| Static source code review | Completed for Mission 03 changes; no execution-based checks |
-| Workflow runtime testing | Not performed in Mission 03 |
+| Static source code review | Completed for implementation and current metric-coverage changes |
+| Workflow runtime testing | Partial host and user-run evidence; full completion not established |
 | Docker integration testing | Not performed in Mission 03; historical diagnostics below remain valid within their original scope |
-| CFD integration testing | User baseline execution observed; complete integration pending |
+| CFD integration testing | User baseline/adapted solve outputs observed; complete qualification pending |
 | Numerical validation of the complete workflow | Pending |
 | Performance assessment | Pending |
 | Hybrid RANS mesh adaptation | Not implemented in this mission |
@@ -49,7 +49,25 @@ The repair shares canonical segment ordering, directly integrates the affine met
 
 Static source/diff review checked array dimensions, affine-integration equivalence, direction symmetry, all local-operation call paths and error handling. No Python interpreter, import, compilation, test, numerical diagnostic, remeshing/CFD execution or Docker command was run for this repair. No output was generated or altered, and pre-existing local edits were preserved. Resolution of the reported run, computational overhead and complete workflow convergence remain unverified pending the user's next execution.
 
-Public repository: [K1000-B/anisotropic-transonic-cfd](https://github.com/K1000-B/anisotropic-transonic-cfd). `main` remains the primary branch; Mission 03 continues the existing `codex/02-mesh-adaptation` branch and its HTTPS origin upstream. Git history records commits/publication; check current synchronization each session rather than treating this document as a live monitor.
+Public repository: [K1000-B/anisotropic-transonic-cfd](https://github.com/K1000-B/anisotropic-transonic-cfd). `main` is the primary integration branch; development used `codex/02-mesh-adaptation` and its HTTPS origin upstream. Git history records commits/publication; check the actual current branch and synchronization each session rather than treating this document as a live monitor.
+
+### Authorized runtime diagnosis, then stopped by the user
+
+The user authorized tests and initially CFD, then prohibited SU2 launches and finally requested that work stop. No SU2 solve was launched in this debugging session. The existing container was inspected only; its stopped state and image identity were read without starting or modifying it.
+
+Host diagnostics in the designated environment reproduced the reported segment failure on retained `run_002` data with an identity metric. Its first endpoint is exactly original vertex 2155, but one incident source triangle evaluates a barycentric weight as `-2.220446049250313e-16`. Point containment accepted this roundoff while strict-zero interval clipping manufactured the reported `2.2723788527511536e-10` parameter gap. The repair consistently uses `w >= -BARY_TOL` for both operations, retains normalized nonnegative interpolation weights, filters search candidates by conservatively padded boxes, and rejects unsupported proposed swap diagonals locally.
+
+Seven analytical standard-library unittest regressions passed. The actual reported segment then matched its Euclidean length exactly under an identity metric and its midpoint bisected that length within tolerance. A comparison on 100 sampled source edges agreed before/after the search filter and with Euclidean references. These checks do not establish full adaptation or CFD correctness.
+
+At the stop, ignored `run_003` held a slower trial intentionally interrupted during pass 2 after pass 1, with its executed source snapshot. `run_004` held unchanged baseline artifacts copied from `run_002`, source/input hashes, a local qualification driver, search-comparison data and the remeshing log. It used the original first-cycle controls and completed six passes without the reported coverage error, then was interrupted during pass 7 at the user's stop request. Final mesh export and independent exported-mesh verification were not reached in that trial. No completed adaptation or CFD validation was claimed. Edits were left uncommitted at that stop; the user subsequently authorized their publication. Those two debug directories were not present at the 2026-11-29 publication review, so this paragraph records historical evidence rather than guaranteeing current retention of those artifacts.
+
+### Publication and main integration request, 2026-11-29
+
+The user requested that the repository changes be committed and merged into `main`. This authorizes Git publication, not restarting remeshing or SU2. The seven existing analytical tests were rerun in the verified project environment and passed; no remesher, Docker command or SU2 execution was started during publication preparation.
+
+The current exploratory Euler inputs are included without retuning. Their `baseline.su2` is byte-identical to the former stage-01 reference, and its move is documented in the baseline/case READMEs. The case now specifies `REMESH_MAX_ITER=2`, preserving the user's current setting rather than the value 10 retained in the interrupted debugging trials. The coauthored Word report remains local at the user's explicit request, with a repository-local Git exclusion; its contents are not published. Environment files, local archives and generated results remain excluded.
+
+Read-only inspection of the current local `run_002` history found baseline plus eight recorded adaptations through cycle 3/subiteration 2; its failure report records `KeyboardInterrupt` at cycle 3/subiteration 3. Later recorded CFD solves reached their iteration limits without confirmed convergence. These files show further user execution beyond the earlier diagnosis, not complete workflow verification, spatial convergence or physical validation. They remain ignored and are not part of the source publication.
 
 ## Organization decisions
 
@@ -82,13 +100,13 @@ The proposed license for original code remains [MIT](https://choosealicense.com/
 
 - AMD64 SU2 runs under emulation on ARM64. Docker has 4 CPUs and about 4.80 GiB RAM; performance/scaling is unmeasured. Resource changes need approval and evidence.
 - Low-level `pysu2` imports, but high-level `SU2` import fails due to absent internal NumPy. Use direct executable orchestration initially; request a container change only if a real use requires the high-level tools.
-- Runtime checks do not establish mesh/restart format compatibility, a working CFD case, exact upstream source/build provenance, or numerical correctness. Host Python 3.14 compatibility of future dependencies remains to be checked.
+- Historical environment diagnostics alone do not establish CFD numerical correctness or complete format compatibility. Subsequent local case records demonstrate solver/extraction execution paths, while complete workflow qualification, exact solver build provenance and numerical adequacy remain unresolved. Host Python 3.14 compatibility of future dependencies remains to be checked.
 - Existing algorithm and historical theory are already in Git; their full provenance/redistribution and licensing review remains outstanding. Mission 03 publishes new orchestration/documentation and minimal compatibility edits, not new external scientific resources. License approval remains outstanding; no license was applied.
 - NACA 0012 is selected; its original finite trailing-edge geometry is implemented. Experimental specimen compatibility, domain independence, flow conditions, CFD numerical settings and compute budget remain unresolved. Euler exterior-mesh reuse for RANS remains a strategy to verify.
 
 ## Next actions
 
-1. Conduct a separate testing and debugging session with the user: first review a real case, dependencies, physical assumptions and compute budget, then qualify Python/imports, configuration/output naming and Docker integration within that session's authorization. Do not execute those checks as part of Mission 03.
+1. Keep remeshing and SU2 stopped unless the user requests a new scientific/testing session. The current request is Git publication/integration only. Review case assumptions, retained evidence, convergence and compute budget before further simulations.
 2. Verify the elementary numerical operations independently and assess complete workflow behavior/performance before drawing solution or adaptation-convergence conclusions. Confirm large-mesh feasibility, generic sensor output groups and interruption cleanup.
 3. Complete provenance/rights and license arbitration before applying a license. The high-level container Python package is not needed by the implemented executable runner; no repair is currently authorized.
 4. Check baseline geometry against candidate transonic experiments before selecting operating conditions; plan solution verification and uncertainty assessment separately. Hybrid RANS construction/adaptation and experimental validation remain later scientific phases.

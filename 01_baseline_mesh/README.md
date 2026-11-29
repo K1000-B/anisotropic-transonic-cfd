@@ -1,6 +1,6 @@
 # NACA 0012 baseline triangular mesh
 
-Status: generated and geometrically checked, not CFD-validated. The user selected NACA 0012 on 2026-11-27. No flow conditions, shock position, turbulence model or wall-resolution requirement has been chosen.
+Status: generated and geometrically checked, not physically validated. The user selected NACA 0012 on 2026-11-27. Flow conditions were not prescribed during baseline generation; a subsequent exploratory Euler case supplies its own inputs. No turbulence model or wall-resolution requirement has been established.
 
 ## Geometry and provenance
 
@@ -58,7 +58,7 @@ Open the main `.geo` in the Gmsh GUI to edit its parameter panel. For CLI overri
 
 ## Results, metric definitions and acceptance
 
-The reviewed `reference/` snapshot contains both mesh formats, `quality.json` and five figures. Total snapshot size is about 3.95 MB, with each mesh below 1 MB: a deliberate selected-reference exception to ordinary ignored `runs/` storage. Do not accumulate subsequent generated runs here. The JSON stores exact mesh SHA-256 values and Gmsh version. Logs and drafts remain in ignored run storage.
+The reviewed `reference/` snapshot contains the MSH mesh, `quality.json` and five figures. The original SU2 export was moved unchanged into the [exploratory Euler case](../04_euler_simulations/NACA0012_Harris_M0791_AOAm014/baseline.su2). Its SHA-256 remains `0f165ea5c452c48fa1200d8fcc347de79f579eb17d7a714934baa4e5c3d1f58e`, matching the `baseline.su2` entry in the historical quality JSON. Across these locations the reviewed snapshot remains about 3.95 MB, with each mesh below 1 MB: a deliberate selected-reference exception to ordinary ignored `runs/` storage. Do not accumulate subsequent generated runs here. Logs and drafts remain in ignored run storage.
 
 | Indicator | Observed |
 | --- | --- |
@@ -81,4 +81,4 @@ Boundary-node vertical error against the analytical profile is 1.59e-9 chord. Th
 
 The export uses `NDIME=2`, only volume triangle type 5 and boundary line type 3. Export counts, coordinates and triangle connectivity were checked against MSH accounting for native node renumbering. Markers are exactly `airfoil`, `farfield`, `outlet`; the physical surface is `fluid`. Marker names do not prescribe solver boundary conditions; those remain to be justified in a later configuration. No internal-wake marker is exported.
 
-The ASCII SU2 format is intended for the qualified SU2 8.5.0 environment. This is a structural/export compatibility check, **not** an actual solver load test: no SU2 configuration, driver initialization or CFD execution was performed. No convergence or physical validation claim follows from this mesh. The final experimental geometry, far-field independence and shock-resolution adequacy remain to be established.
+The ASCII SU2 format targets the qualified SU2 8.5.0 environment. Baseline-generation qualification established structural/export compatibility without running SU2. Subsequent case execution evidence is recorded in [project status](../docs/project-status.md); it does not turn these geometric checks into a convergence or physical-validation claim. The final experimental geometry, far-field independence and shock-resolution adequacy remain to be established.
