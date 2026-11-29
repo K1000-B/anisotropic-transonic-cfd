@@ -150,6 +150,8 @@ class RemeshingHistory:
             print("Strict convergence is impossible for the current fixed metric because "
                   f"{row['frozen_boundary_violations']} frozen boundary edges violate "
                   "the metric length thresholds.", flush=True)
+        if remesher.tracker is not None:
+            row.update(remesher.tracker.last)
 
         nodes = t.nodes[face_ids]
         a, b, c = v.xy[nodes].transpose(1, 0, 2)

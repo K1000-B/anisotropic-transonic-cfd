@@ -1317,10 +1317,13 @@ class Remesher:
         self.exact_field = isinstance(field, MetricField)
         self.boundary_collapse = boundary_collapse and mesh.boundary_reference is not None
         self.history = None
+        self.tracker = None
+        self.displacements = None
+        self.fresh = set()
         self.rejection_reason = "other"
 
     def _reject(self, reason, result=None):
-        if self.history is not None:
+        if self.history is not None or self.tracker is not None:
             self.rejection_reason = reason
         return result
 
@@ -1694,7 +1697,7 @@ class Remesher:
             if integrals is None:
                 continue
             old_metric = None
-            if self.history is not None and i not in self.history.fresh:
+            if self.displacements is not None and i not in self.fresh:
                 old_metric = v.metric[i].tolist()
             m.set_vertex(i, changes[i])
             t.area[owners], t.quality[owners] = properties
@@ -1702,7 +1705,7 @@ class Remesher:
                 m.save_integration(m.edge_ids[key], integral)
             if old_metric is not None:
                 displacement = _quadratic(old_metric, point[0]-x, point[1]-y)
-                self.history.displacements.append(sqrt(max(displacement, 0.)))
+                self.displacements.append(sqrt(max(displacement, 0.)))
             return True
         return False
 
@@ -1723,13 +1726,24 @@ class MeshAdaptation:
                 float(quality.min()), float(np.median(quality)),
                 float(np.sqrt(np.mean((lengths-1)**2))))
 
-    def run(self, max_iterations, diagnostics, *, history=None, started=None):
+    def run(self, max_iterations, diagnostics, *, history=None, started=None, convergence=None):
         m, r = self.mesh, self.remesher
         e, v = m.edges, m.vertices
+        tracker = None
+        if m.boundary_reference is not None:
+            from remeshing_convergence import ConvergenceTracker
+
+            tracker = ConvergenceTracker(m, r, FINAL_QUALITY, convergence)
+            r.tracker = tracker
         totals = dict(split_count=0, collapse_count=0, swap_count=0, relocation_count=0)
         status = 'iteration_limit'
         short, long, qmin, qmed, error = self.statistics()
         print(f'Initial: nodes={len(v)}, short={short}, long={long}, Qmedian={qmed:.4f}', flush=True)
+        if tracker is not None:
+            tracker.observe(0, qmin, (0, 0, 0, 0), ())
+            if tracker.last["infeasible_baseline_segments"]:
+                print(f'Strict convergence is infeasible on '
+                      f'{tracker.last["infeasible_baseline_segments"]} baseline segments.', flush=True)
         if history is not None:
             elapsed = perf_counter()-started
             history.start(m)
@@ -1739,10 +1753,15 @@ class MeshAdaptation:
             n_split = n_collapse = n_swap = n_move = 0
             active_history = history if history is not None and history.active else None
             r.history = active_history
+            r.fresh = fresh
             if active_history is not None:
                 pass_started = perf_counter()
                 active_history.begin_pass()
-                active_history.fresh = fresh
+                r.displacements = active_history.displacements
+            else:
+                r.displacements = [] if tracker is not None else None
+            if tracker is not None:
+                tracker.rejected.clear()
 
             ids = e.ids()
             split_mask = e.length[ids] > r.split_threshold
@@ -1760,6 +1779,8 @@ class MeshAdaptation:
                     vertex = r.split(edge)
                     if active_history is not None:
                         active_history.attempt("split", vertex is not None, r.rejection_reason)
+                    if tracker is not None and vertex is None:
+                        tracker.reject(edge)
                     if vertex is not None:
                         fresh.add(vertex)
                         n_split += 1
@@ -1784,6 +1805,8 @@ class MeshAdaptation:
                     n_collapse += accepted
                     if active_history is not None:
                         active_history.attempt("collapse", accepted, r.rejection_reason)
+                    if tracker is not None and not accepted:
+                        tracker.reject(edge)
 
             ids = e.ids()
             eligible = ids[~e.frozen[ids]]
@@ -1816,17 +1839,22 @@ class MeshAdaptation:
             totals['collapse_count'] += n_collapse
             totals['swap_count'] += n_swap
             totals['relocation_count'] += n_move
+            accepted = (n_split, n_collapse, n_swap, n_move)
+            if tracker is not None:
+                tracker.observe(iteration, qmin, accepted, r.displacements)
             print(f'Pass {iteration}: nodes={len(v)}, split={n_split}, collapse={n_collapse}, '
                   f'swap={n_swap}, move={n_move}, short={short}, long={long}, Qmin={qmin:.4f}, '
                   f'Qmedian={qmed:.4f}, edge_RMS={error:.4f}', flush=True)
             if short == 0 and long == 0 and qmin >= FINAL_QUALITY:
-                status = 'converged'
-            elif n_split+n_collapse+n_swap+n_move == 0:
+                status = 'strict_convergence' if convergence is not None else 'converged'
+            elif tracker is not None and convergence is not None:
+                status = tracker.termination() or 'iteration_limit'
+            elif sum(accepted) == 0:
                 status = 'stationary'
             if active_history is not None:
                 pass_status = "running" if status == "iteration_limit" and iteration < max_iterations else status
                 active_history.record(m, r, iteration, perf_counter()-pass_started, pass_status,
-                                      (n_split, n_collapse, n_swap, n_move))
+                                      accepted)
             if status != 'iteration_limit':
                 break
 
@@ -1854,6 +1882,10 @@ class MeshAdaptation:
                 metric_edge_rms=error, short_edge_count=short, long_edge_count=long,
                 frozen_boundary_violations=frozen_violations,
             )
+            if tracker is not None:
+                diagnostics.update(tracker.last)
+        r.tracker = None
+        r.displacements = None
         return points, triangles, edges, tags, status
 
 
@@ -1873,7 +1905,8 @@ def adapt_mesh(
     *,
     history=None,
     boundary_reference=None,
-    boundary_collapse=True
+    boundary_collapse=True,
+    convergence=None
 ):
     """Perform the prescribed remeshing passes with fixed source metrics."""
     started = perf_counter() if history is not None else None
@@ -1888,9 +1921,9 @@ def adapt_mesh(
     remesher = Remesher(mesh, field, collapse_threshold, split_threshold,
                         boundary_collapse=boundary_collapse)
     adaptation = MeshAdaptation(mesh, remesher)
-    if history is None:
+    if history is None and convergence is None:
         return adaptation.run(max_iterations, diagnostics)
-    return adaptation.run(max_iterations, diagnostics, history=history, started=started)
+    return adaptation.run(max_iterations, diagnostics, history=history, started=started, convergence=convergence)
 
 
 # ============================================================
@@ -2007,7 +2040,8 @@ def mesh_adaptation(
     subiteration=1,
     on_remeshing=None,
     boundary_reference=None,
-    boundary_collapse=True
+    boundary_collapse=True,
+    convergence=None
 ):
     """
     Construct the optimal bounded metric and adapt the mesh.
@@ -2254,7 +2288,8 @@ def mesh_adaptation(
 
     history_options = {}
     if boundary_reference is not None:
-        history_options.update(boundary_reference=boundary_reference, boundary_collapse=boundary_collapse)
+        history_options.update(boundary_reference=boundary_reference, boundary_collapse=boundary_collapse,
+                               convergence=convergence)
     if history_path is not None:
         from remeshing_history import RemeshingHistory
 
@@ -2391,9 +2426,11 @@ def main():
         if baseline is not None:
             from boundary_reference import BoundaryReference
             from extract_solution import read_su2_mesh
+            from remeshing_convergence import ConvergenceSettings
 
             points, _, edges, tags = read_su2_mesh(baseline)
             options['boundary_reference'] = BoundaryReference(points, edges, tags)
+            options['convergence'] = ConvergenceSettings()
         mesh_adaptation(**options)
 
     except (
