@@ -217,6 +217,26 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(live.view, 1)
             self.assertIn("Invalid mesh", live.warning.get_text())
 
+    def test_live_clock_includes_flushed_remeshing_time_with_restricted_process_access(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+
+        with tempfile.TemporaryDirectory() as work:
+            run = Path(work)
+            (run / "workflow_progress.json").write_text(json.dumps(dict(
+                directory=".", phase="remeshing", status="running", pid=42,
+                updated_at=100., elapsed_seconds=60., cfd_seconds=40., remeshing_seconds=15.)))
+            append_rows(run / "remeshing_history.csv",
+                        [{"pass": 2, "status": "running", "remeshing_seconds": 12.}])
+            fig = Figure(figsize=(13.2, 7.6))
+            FigureCanvasAgg(fig)
+            live = LiveDashboard(fig, RunData(run))
+            with (patch("workflow_monitor.os.kill", side_effect=PermissionError),
+                  patch("workflow_monitor.time.time", return_value=110.)):
+                live.refresh()
+            self.assertIn("Total 72.0 s", live.clock.get_text())
+            self.assertIn("Remeshing 27.0 s", live.clock.get_text())
+
     def test_subiterations_and_cycles_join_independent_histories(self):
         with tempfile.TemporaryDirectory() as work:
             run = Path(work)

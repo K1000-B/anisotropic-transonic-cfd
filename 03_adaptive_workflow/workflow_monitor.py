@@ -774,13 +774,16 @@ class LiveDashboard:
                 run_status = "producer exited"
             except PermissionError:
                 pass
-            else:
+            if run_status == "running":
                 extra = max(0., time.time() - state["updated_at"])
+        active_remeshing_time = number(last_pass.get("remeshing_seconds")) if phase == "remeshing" else math.nan
+        if ongoing_phase and math.isfinite(active_remeshing_time):
+            extra = max(extra, active_remeshing_time)
         total = number(state.get("elapsed_seconds")) + extra
         cfd_seconds = number(state.get("cfd_seconds")) + (extra if phase == "CFD" else 0.)
         remesh_seconds = number(state.get("remeshing_seconds", last_pass.get("remeshing_seconds")))
-        if phase == "remeshing" and last_pass:
-            remesh_seconds += number(last_pass.get("remeshing_seconds"))
+        if math.isfinite(active_remeshing_time):
+            remesh_seconds += active_remeshing_time
         stage = state.get("stage") or last_pass.get("stage") or "—"
         cycle = state.get("cycle", last_pass.get("cycle", "—"))
         total_cycles = state.get("total_cycles") or self.schedule.get("cycles") or "—"
