@@ -748,20 +748,8 @@ def read_su2_mesh(mesh_path):
     )
 
 def identify_boundary_nodes(boundary_edges, boundary_tags):
-    """
-    Identify protected vertices on the airfoil and farfield.
-
-    Outlet vertices are excluded from the protected set,
-    unless they also belong to a protected boundary.
-    """
-
-    # Select edges belonging to protected boundary markers.
-    protected_markers = ("airfoil", "farfield")
-
-    mask = np.isin(boundary_tags, protected_markers)
-
-    # Extract unique vertex indices from protected edges.
-    return np.unique(boundary_edges[mask].ravel())
+    """Identify all protected boundary vertices, independently of markers."""
+    return np.unique(boundary_edges)
 
 
 # ============================================================
