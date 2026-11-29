@@ -61,6 +61,8 @@ The metric midpoint is obtained by inverting the integral on its affine piece. A
 
 The workflow keeps the original polygonal segments, vertices and marker assignments throughout adaptation. It permits subdividing and coarsening each segment above its baseline minimum, and permits eligible interior-to-boundary collapses towards an unchanged boundary endpoint. A standalone invocation opts in with `--baseline-mesh` using the same original mesh at every call. Standalone calls without a reference retain the fixed boundary policy. [Geometry, convergence and controls](../docs/boundary-adaptation.md).
 
+With practical convergence, the optional interior criterion assesses edges whose incident triangles have no marked boundary vertices. Global validity and zero unresolved marked edge violations are required. The earlier non-marked edge diagnostics remain available. [Interior status and CSV populations](../docs/interior-convergence.md).
+
 ### Verification and performance
 
 Run `.PROJECT_CFDvenv/bin/python -B -m unittest discover -s tests -v` from the repository root after the interpreter check in [environment.md](../docs/environment.md). The tests cover analytical reconstruction and integration, metric bounds, topology, fixed geometry, active caches, slot reuse, the public CLI and the SU2 round trip through the workflow's host reader. [The benchmark report](../docs/remesher-benchmark.md) records measurements, the reference comparison and the solver-qualification status.

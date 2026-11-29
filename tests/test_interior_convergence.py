@@ -103,6 +103,21 @@ class PopulationTests(unittest.TestCase):
         self.assertIsNone(result["pure_interior_conformity"])
         self.assertIsNone(result["pure_interior_quality_min"])
 
+    def test_a_pure_triangle_can_have_no_pure_edge(self):
+        outer = np.array(((0., 0.), (3., 0.), (1.5, 2.6)))
+        inner = outer.mean(axis=0)+.3*(outer-outer.mean(axis=0))
+        triangles = [(3, 4, 5)]
+        for a in range(3):
+            b = (a+1) % 3
+            triangles.extend(((a, b, b+3), (a, b+3, a+3)))
+        mesh, _ = mesh_from(dict(
+            points=np.vstack((outer, inner)), triangles=np.array(triangles),
+            boundary_edges=np.array(((0, 1), (1, 2), (2, 0))),
+            boundary_tags=np.array(("first", "second", "third")), boundary_nodes=np.arange(3)))
+        fields = statistics(mesh, .707, 1.41, FINAL_QUALITY)
+        self.assertEqual(fields["pure_interior_quality_count"], 1)
+        self.assertEqual(fields["pure_interior_edge_count"], 0)
+
 
 class InteriorStoppingTests(unittest.TestCase):
     def tracker(self, *, enabled=True):

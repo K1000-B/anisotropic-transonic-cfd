@@ -9,7 +9,8 @@ from benchmark_remesher import ROOT
 
 
 def read(path):
-    return list(csv.DictReader((path / "remeshing_history.csv").open(newline="")))
+    with (path / "remeshing_history.csv").open(newline="") as stream:
+        return list(csv.DictReader(stream))
 
 
 def verify(reference, observed):

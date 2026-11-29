@@ -28,6 +28,8 @@ Practical convergence requires all configured conformity, residual, maximum viol
 
 In the new workflow, outcomes are `strict_convergence`, `constrained_convergence`, `stagnation` and `iteration_limit`. Invalid geometry and numerical failure propagate as errors, with separate workflow status. Legacy observation-only or fixed-boundary calls can still emit `converged` and `stationary`. A valid stagnated or iteration-limited mesh can proceed to a cold-start CFD solve. Its termination status remains in the run history.
 
+Mission 02 bis adds optional `interior_convergence` after strict and constrained success and before stagnation. It applies the same practical thresholds to a connectivity-defined pure interior population and requires zero unresolved marked boundary violations. [Interior populations and configuration](interior-convergence.md).
+
 ## Configuration
 
 The original case controls remain valid. Optional fields in the adaptation configuration use these defaults.

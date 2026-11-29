@@ -699,10 +699,10 @@ class LiveDashboard:
                 series = (
                     (first, "global_conformity", "Global", "#777777", "--"),
                     (first, "pure_interior_conformity", "Pure interior", "#2763a5", "-"),
-                    (middle, "pure_interior_quality_min", "Interior minimum", "#2763a5", "-"),
+                    (middle, "pure_interior_quality_min", "Interior min", "#2763a5", "-"),
                     (middle, "pure_interior_quality_p05", "Interior p5", "#287861", "--"),
                     (middle, "pure_interior_quality_median", "Interior median", "#bf5c27", "-."),
-                    (middle, "metric_quality_min", "Global minimum", "#777777", ":"),
+                    (middle, "metric_quality_min", "Global min", "#777777", ":"),
                     (last, "global_violation_rms", "Global", "#7a5596", "-"),
                     (last, "pure_interior_violation_rms", "Pure interior", "#2763a5", "--"),
                 )
@@ -713,7 +713,8 @@ class LiveDashboard:
             self.reference = middle.axhline(0., linewidth=1, linestyle=":", color="#4b5f6b",
                                             label="Final threshold", visible=False)
             first.legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=3)
-            middle.legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=3 if pure else 2)
+            middle.legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=8 if pure else 9,
+                          ncol=3 if pure else 2, columnspacing=.7, handlelength=1.5)
         for button_index, button in enumerate(self.buttons):
             color = "#cadfee" if button_index == index else "#edf1f4"
             button.color = color
@@ -753,8 +754,9 @@ class LiveDashboard:
                 self.axes[2].legend(handles=handles, loc="upper right", fontsize=9)
                 self.constrained_legend = constrained
             if math.isfinite(threshold) and self.legend_keys is None:
-                self.axes[1].legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9,
-                                    ncol=3 if self.pure_mode else 2)
+                self.axes[1].legend(loc="lower left", bbox_to_anchor=(0, 1.015),
+                                    fontsize=8 if self.pure_mode else 9,
+                                    ncol=3 if self.pure_mode else 2, columnspacing=.7, handlelength=1.5)
                 self.legend_keys = True
             self.axes[0].set_xlim(-.25, max(1., points[-1] + .25) if points else 1.)
             self.axes[2].relim(visible_only=True)

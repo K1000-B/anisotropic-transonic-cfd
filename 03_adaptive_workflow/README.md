@@ -49,7 +49,7 @@ It returns the created run directory and propagates errors. Callers can load the
 
 ## Complete adaptation configuration
 
-The example lists the required keys and illustrates schedule syntax. Optional boundary and practical convergence controls, with their defaults, are documented in the [boundary and convergence guide](../docs/boundary-adaptation.md).
+The example lists the required keys and illustrates schedule syntax. Optional boundary and practical convergence controls, with their defaults, are documented in the [boundary and convergence guide](../docs/boundary-adaptation.md). `REMESH_INTERIOR_CONVERGENCE` defaults to `YES` when those two features are active and can be set to `NO` to recover the Mission 02 stopping policy. [Assessed populations and interior status](../docs/interior-convergence.md).
 
 ```ini
 % ============================================================

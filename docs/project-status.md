@@ -1,6 +1,12 @@
 # Project status and decisions
 
-Last updated: 2026-11-29.
+Last updated: 2026-11-30.
+
+## Second refactoring, Mission 02 bis
+
+The branch adds connectivity-defined pure interior and boundary-influenced populations, per-pass diagnostics and the optional interior stopping criterion. Mission 02 remains reproducible at `a51f57d`. The numerical mesh operations and source metric routines retain their Mission 02 definitions. All 56 host tests pass, including fixed-policy trace and SU2-byte regressions and historical monitoring checks.
+
+The matched 20-pass case places 416 of its 476 unresolved defects and all 13 below-target triangles in the boundary-influenced population. The new policy reaches interior convergence at pass 10 on that input and on the first retained `run_007` input. The second retained input keeps stagnation at pass 14 because eight marked-edge defects remain unresolved. The deterministic square retains its earlier constrained convergence outcome at pass 8. All automatically stopped outputs match the Mission 02 numerical prefix. The assessment reuses stored CFD fields and establishes numerical remeshing behavior. [Definitions and configuration](interior-convergence.md). [Scientific verification and measured cost](interior-verification.md).
 
 ## Second refactoring, Mission 02
 

@@ -24,6 +24,8 @@ Source-domain robustness safeguards use triangle convexity to integrate an edge 
 
 The second refactoring preserves every original baseline segment, endpoint and marker while allowing refinement and coarsening of the intervening subdivision. Fixed boundary behavior remains available for historical comparison. Strict convergence still requires all edges to satisfy their thresholds and the minimum metric triangle quality. Practical convergence uses a separately identified population, after excluding defects proven unavoidable for the baseline subdivision. Stagnation and pass-limit outcomes remain distinct, and a valid mesh can proceed with those statuses recorded. [Boundary invariants and convergence definitions](boundary-adaptation.md).
 
+The optional interior outcome applies the practical thresholds to triangles without a marked boundary vertex and to edges incident exclusively to those triangles. It additionally requires zero unresolved marked boundary violations and the existing global movement, topology activity and validity checks. Boundary-influenced defects remain in the global diagnostics and retain their earlier feasibility classifications. [Definition and verification](interior-convergence.md).
+
 All solves, including baseline and the final adapted mesh, use fresh reference-flow initialisation. Physical/numerical CFD choices are preserved from the user reference configuration. Solver-reported iterative convergence, remeshing convergence, cycle stabilization, spatial convergence and model validation remain distinct. No simulation or numerical test was executed in Mission 03.
 
 ## Roadmap
