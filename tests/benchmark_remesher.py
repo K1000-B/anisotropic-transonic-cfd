@@ -9,6 +9,8 @@ from pathlib import Path
 import platform
 import pstats
 import resource
+import struct
+import subprocess
 import sys
 from time import perf_counter
 
@@ -49,9 +51,16 @@ def main():
     workload.add_argument('--input', type=Path, help='Retained Euler first-cycle input')
     parser.add_argument('--passes', type=int, default=2)
     parser.add_argument('--profile', action='store_true')
+    parser.add_argument('--history', action='store_true', help='Record pass diagnostics.')
+    parser.add_argument('--live-monitor', action='store_true', help='Open the live monitor during measurement.')
+    parser.add_argument('--trace', action='store_true', help='Hash ordered remesher decisions.')
+    parser.add_argument('--case-controls', type=Path,
+                        help='Use first-cycle controls from an existing adaptation configuration.')
     parser.add_argument('--distributions', action='store_true',
                         help='Save source tensors and independently evaluate final distributions')
     args = parser.parse_args()
+    if args.live_monitor and not args.history:
+        parser.error('--live-monitor requires --history.')
     args.workdir.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location('benchmark_implementation', args.module)
     module = importlib.util.module_from_spec(spec)
@@ -69,16 +78,41 @@ def main():
             arrays = dict(archive)
         # The reference permits editing a marker named outlet. Protect the
         # same geometry by merging outlet into the existing farfield marker.
-        arrays['boundary_tags'] = np.where(arrays['boundary_tags'] == 'outlet',
-                                           'farfield', arrays['boundary_tags'])
-        arrays['boundary_nodes'] = np.unique(arrays['boundary_edges'])
+        if not args.case_controls:
+            arrays['boundary_tags'] = np.where(arrays['boundary_tags'] == 'outlet',
+                                               'farfield', arrays['boundary_tags'])
+            arrays['boundary_nodes'] = np.unique(arrays['boundary_edges'])
         np.savez(input_path, **arrays)
         target, h_min, h_max, aspect = 10000, 1e-5, 100., 1000.
 
     input_count = len(arrays['points'])
     input_hash = hashlib.sha256(input_path.read_bytes()).hexdigest()
     del arrays
+    epsilon, p, low, high, passes = 1e-8, 2, .707, 1.41, args.passes
+    if args.case_controls:
+        sys.path.insert(0, str(ROOT / '03_adaptive_workflow'))
+        from adaptive_workflow import read_adaptation_config
+
+        controls = read_adaptation_config(args.case_controls)
+        target, p, aspect = (controls[key][0] for key in ('BUDGET', 'P_NORMS', 'ARMAXS'))
+        h_min = controls['HMINS'][0] * controls['CHORD']
+        h_max = controls['HMAX'] * controls['CHORD']
+        epsilon, low, high, passes = (controls[key] for key in
+            ('EPSILON', 'COLLAPSE_THRESHOLD', 'SPLIT_THRESHOLD', 'REMESH_MAX_ITER'))
     observations = {}
+    decision_digest = hashlib.sha256()
+    if args.trace:
+        def trace_operation(method, operation):
+            def traced(self, slot, *parameters):
+                endpoints = (slot, -1) if operation == 3 else tuple(self.mesh.edges.endpoints[slot])
+                result = method(self, slot, *parameters)
+                outcome = (-1 if result is None else result) if operation == 0 else int(result)
+                decision_digest.update(struct.pack('<Bqqq', operation, *endpoints, outcome))
+                return result
+            return traced
+
+        for operation, name in enumerate(('split', 'collapse', 'swap', 'relocate')):
+            setattr(module.Remesher, name, trace_operation(getattr(module.Remesher, name), operation))
     if args.distributions:
         build = module.build_metric_field
         adapt = module.adapt_mesh
@@ -99,8 +133,8 @@ def main():
     if args.profile and hasattr(module, 'MeshAdaptation'):
         run = module.MeshAdaptation.run
 
-        def watch_run(self, *positional):
-            result = run(self, *positional)
+        def watch_run(self, *positional, **keywords):
+            result = run(self, *positional, **keywords)
             field = self.remesher.field
             observations['counters'] = dict(metric_evaluations=field.evaluations,
                 segment_queries=field.segment_queries, point_fallbacks=field.point_fallbacks,
@@ -111,24 +145,50 @@ def main():
         module.MeshAdaptation.run = watch_run
     diagnostics = {}
     profiler = cProfile.Profile()
+    history = {'history_path': args.workdir / 'remeshing_history.csv'} if args.history else {}
+    monitor = None
+    monitor_log = None
+    if args.live_monitor:
+        monitor_log = (args.workdir / 'monitor.log').open('w', encoding='utf-8')
+        monitor = subprocess.Popen([sys.executable, '-B',
+                                    str(ROOT / '03_adaptive_workflow/workflow_monitor.py'),
+                                    str(args.workdir)], stdout=monitor_log, stderr=subprocess.STDOUT,
+                                   start_new_session=True)
     start = perf_counter()
     if args.profile:
         profiler.enable()
-    status = module.mesh_adaptation(
-        input_path, target, 1e-8, 2, h_min, h_max, aspect, .707, 1.41, args.passes,
-        args.workdir / 'mesh.su2', diagnostics=diagnostics,
-    )
+    try:
+        status = module.mesh_adaptation(
+            input_path, target, epsilon, p, h_min, h_max, aspect, low, high, passes,
+            args.workdir / 'mesh.su2', diagnostics=diagnostics, **history,
+        )
+    finally:
+        elapsed = perf_counter() - start
+        monitor_status = monitor.poll() if monitor else None
+        if monitor is not None:
+            if monitor_status is None:
+                monitor.terminate()
+            monitor.wait()
+            monitor_log.close()
     if args.profile:
         profiler.disable()
-    elapsed = perf_counter() - start
     rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    child_rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss if monitor else 0
     if sys.platform != 'darwin':
         rss *= 1024
+        child_rss *= 1024
+    diagnostic_bytes = sum((args.workdir / path).stat().st_size for path in
+                           ('remeshing_history.csv', 'boundary_marker_history.csv',
+                            'remeshing_distributions.json') if (args.workdir / path).exists())
     result = dict(seconds=elapsed, peak_rss_bytes=rss, initial_nodes=input_count,
-                  input_sha256=input_hash, passes=args.passes, target_nodes=target,
+                  input_sha256=input_hash, passes=passes, target_nodes=target,
                   status=status, diagnostics=diagnostics, python=platform.python_version(),
                   numpy=np.__version__, machine=platform.machine(), profiled=args.profile,
+                  diagnostic_bytes=diagnostic_bytes, monitor_peak_rss_bytes=child_rss,
+                  monitor_exited_before_remesher=monitor_status is not None,
                   implementation_sha256=hashlib.sha256(args.module.read_bytes()).hexdigest())
+    if args.trace:
+        result['operation_decisions_sha256'] = decision_digest.hexdigest()
     if args.profile:
         profiler.dump_stats(args.workdir / 'profile.prof')
         functions = ('triangle_geometry', 'incident_triangles', 'recover_hessian',

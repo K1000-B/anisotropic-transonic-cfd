@@ -96,7 +96,7 @@ class RemeshingHistory:
             return
         try:
             self._record(mesh, remesher, pass_number, elapsed, status, accepted)
-        except OSError as error:
+        except (OSError, ArithmeticError, ValueError) as error:
             self.active = False
             print(f"Warning: remeshing history is unavailable: {error}", flush=True)
 
@@ -166,8 +166,9 @@ class RemeshingHistory:
                    relocated_prepass_vertices=len(moved),
                    relocated_fraction=len(moved) / (n - accepted[0]) if n > accepted[0] else None)
 
-        length_bins = np.geomspace(min(float(lengths.min()), low) / 1.001,
-                                   max(float(lengths.max()), high) * 1.001, 49)
+        lower = min(float(lengths.min()), low) / 1.001
+        upper = min(max(float(lengths.max()), high) * 1.001, np.finfo(float).max)
+        length_bins = np.geomspace(lower, upper, 49)
         quality_bins = np.linspace(0., max(1.000000000001, metric.max(), physical.max()), 41)
         snapshot = dict(metadata, distributions={})
         marker_rows = []

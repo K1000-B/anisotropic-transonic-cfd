@@ -1,6 +1,5 @@
 """Orchestrate steady, single-zone SU2 solve/extract/adapt steps on the host.
 
-Implementation-only mission: this source has not been executed or tested.
 The elementary programs remain authoritative for extraction, adaptation and
 Docker execution. Importing this module never starts a solver or prompts.
 """
@@ -32,15 +31,16 @@ if (Path(sys.prefix).absolute() != EXPECTED_ENVIRONMENT
 
 import numpy as np
 
-# Numbered stage directories are intentionally kept in their existing layout.
-sys.path.insert(0, str(PROJECT_ROOT / "02_mesh_adaptation"))
+# Keep direct imports available for CLI execution and explicit file imports.
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(PROJECT_ROOT / "02_mesh_adaptation")]
 from extract_solution import (
     extract_solution, match_scalar_field, read_restart_field, read_su2_mesh,
 )
 from mesh_adaptation import bounded_metric, mesh_adaptation, triangle_geometry
 from run_simulation import (
-    CONTAINER_NAME, host_to_container_path, inspect_container, run_simulation,
+    CONTAINER_NAME, N_CORES, host_to_container_path, inspect_container, run_simulation,
 )
+from workflow_progress import WorkflowProgress
 
 
 CYCLE_KEYS = ("SUBITER", "BUDGET", "FLOW_ITER", "HMINS", "P_NORMS", "ARMAXS")
@@ -650,8 +650,10 @@ def sha256_file(path):
 
 def write_manifest(run_directory, inputs, dependencies, container_info):
     """Retain provenance; observed image identity is not a solver build proof."""
-    sources = [Path(__file__)] + [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
-                                ("extract_solution.py", "mesh_adaptation.py", "run_simulation.py")]
+    sources = [Path(__file__).with_name(name) for name in
+               ("adaptive_workflow.py", "workflow_progress.py", "workflow_monitor.py")]
+    sources += [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
+                ("extract_solution.py", "mesh_adaptation.py", "remeshing_history.py", "run_simulation.py")]
     manifest = {
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "python_version": sys.version, "numpy_version": np.__version__,
@@ -661,7 +663,8 @@ def write_manifest(run_directory, inputs, dependencies, container_info):
         "input_sha256": {name: sha256_file(path) for name, path in inputs.items()},
         "dependency_sha256": {key: sha256_file(path) for key, path in dependencies.items()},
         "source_sha256": {path.relative_to(PROJECT_ROOT).as_posix(): sha256_file(path) for path in sources},
-        "launch_policy": "Synchronous serial SU2_CFD through run_simulation.py; no solution transfer",
+        "launch_policy": "Synchronous SU2_CFD through run_simulation.py; no solution transfer",
+        "mpi_processes": N_CORES,
         "evidence_status": "execution_record_only; numerical_and_physical_validation_not_established",
     }
     for key, arguments in (("git_commit", ["rev-parse", "HEAD"]),
@@ -698,7 +701,7 @@ def print_workflow_summary(mesh_path, config_path, adaptation_path, parameters,
 # ---------------------------------------------------------------------------
 # Sequential baseline and two explicit adaptation loops.
 # ---------------------------------------------------------------------------
-def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
+def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor=False):
     """Run the complete workflow without prompting; return its run directory.
 
     All original inputs remain untouched. Each invocation reserves fresh run
@@ -731,6 +734,10 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
     host_to_container_path(case, container_info)
     run = create_run_directory(case)
     location = "input snapshot preparation"
+    progress = WorkflowProgress(run, solver, started)
+    progress.update(actual_nodes=len(mesh_data[0]))
+    if monitor:
+        progress.launch()
     try:
         host_to_container_path(run, container_info)
         # Preserve originals separately from the local execution configuration.
@@ -745,6 +752,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
         sensor = parameters["SENSOR"]
         collection = []
         total_adaptation_time = 0.0
+        total_remeshing_time = 0.0
         total_cfd_time = 0.0
         global_step = 0
         context = {"solver": solver, "case_name": case.name, "run_id": run.name, "sensor": sensor}
@@ -763,18 +771,22 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
         local_config = prepare_cfd_config(reference, current_mesh, parameters["FLOW_ITER"][0],
                                           baseline, solver, sensor, retained_dependencies)
         print("[2/3] Generating baseline mesh plot", flush=True)
+        progress.update(phase="post-processing")
         timer = time.perf_counter()
         plot_mesh(current_mesh, baseline / "mesh.png", limits=limits, solver=solver,
                   case_name=case.name, cycle=0, subiteration=0, global_step=0,
                   target_nodes=None, sensor=sensor)
         plot_time = time.perf_counter() - timer
         print("[3/3] Running CFD simulation", flush=True)
+        progress.update(phase="CFD", cfd_status="running")
         timer = time.perf_counter()
         run_simulation(current_mesh, local_config, log_path=baseline / "su2.log")
         cfd_time = time.perf_counter() - timer
+        progress.update(phase="post-processing", cfd_seconds=cfd_time, cfd_status="checking outputs")
         current_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
             current_mesh, baseline, sensor, parameters["FLOW_ITER"][0])
         total_cfd_time += cfd_time
+        progress.update(cfd_status=cfd_diagnostics["cfd_convergence_status"])
         collection.append((0, vtu))
         append_history(run / "adaptation_history.csv", {
             **context, **cfd_diagnostics, "global_step": 0, "cycle": 0, "subiteration": 0,
@@ -786,6 +798,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
             "vtu_path": vtu.relative_to(run).as_posix(),
         })
         write_pvd_collection(run / "adaptation.pvd", collection)
+        nodes, triangles = len(mesh_data[0]), len(mesh_data[1])
         del mesh_data
 
         # Invariant at each loop entry: current_solution belongs to current_mesh.
@@ -803,6 +816,9 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                 location = f"cycle {cycle}, subiteration {subiteration}, global step {global_step}"
                 directory = cycle_directory / f"subiter_{subiteration:02d}"
                 directory.mkdir()
+                progress.update(cycle=cycle, subiteration=subiteration, step=global_step,
+                                directory=directory.relative_to(run).as_posix(), phase="extraction",
+                                target_nodes=budget, actual_nodes=nodes, cfd_status="pending")
                 step_started = time.perf_counter()
                 print("\n" + "=" * 60 + f"\nCYCLE {cycle}/{len(parameters['SUBITER'])} - "
                       f"SUBITERATION {subiteration}/{parameters['SUBITER'][c]}\n" + "=" * 60)
@@ -818,9 +834,17 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                 extraction_time = time.perf_counter() - timer
 
                 print("[2/4] Adapting mesh", flush=True)
+                progress.update(phase="metric construction")
                 timer = time.perf_counter()
                 new_mesh = directory / "mesh.su2"
                 diagnostics = {}
+                remeshing_started = None
+
+                def mark_remeshing():
+                    nonlocal remeshing_started
+                    progress.update(phase="remeshing")
+                    remeshing_started = time.perf_counter()
+
                 status = mesh_adaptation(
                     input_path=npz_path, target_nodes=budget, epsilon=parameters["EPSILON"],
                     p=parameters["P_NORMS"][c], h_min=h_min, h_max=h_max,
@@ -828,9 +852,12 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                     collapse_threshold=parameters["COLLAPSE_THRESHOLD"],
                     split_threshold=parameters["SPLIT_THRESHOLD"],
                     max_iterations=parameters["REMESH_MAX_ITER"], output_path=new_mesh,
-                    diagnostics=diagnostics,
+                    diagnostics=diagnostics, history_path=cycle_directory / "remeshing_history.csv",
+                    stage=solver, cycle=cycle, subiteration=subiteration, on_remeshing=mark_remeshing,
                 )
                 adaptation_time = time.perf_counter() - timer
+                total_remeshing_time += time.perf_counter() - remeshing_started
+                progress.update(phase="post-processing", remeshing_seconds=total_remeshing_time)
                 if status not in ("converged", "stationary", "iteration_limit"):
                     raise ValueError(f"Unknown remeshing status: {status}")
                 adapted_data = validate_mesh(new_mesh)
@@ -847,9 +874,12 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                 local_config = prepare_cfd_config(reference, new_mesh, parameters["FLOW_ITER"][c],
                                                   directory, solver, sensor, retained_dependencies)
                 print("[4/4] Running CFD simulation", flush=True)
+                progress.update(phase="CFD", actual_nodes=nodes, cfd_status="running")
                 timer = time.perf_counter()
                 run_simulation(new_mesh, local_config, log_path=directory / "su2.log")
                 cfd_time = time.perf_counter() - timer
+                progress.update(phase="post-processing", cfd_seconds=total_cfd_time + cfd_time,
+                                cfd_status="checking outputs")
                 new_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
                     new_mesh, directory, sensor, parameters["FLOW_ITER"][c])
                 step_time = time.perf_counter() - step_started
@@ -882,9 +912,13 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                 current_mesh, current_solution = new_mesh, new_solution
                 total_adaptation_time += adaptation_time
                 total_cfd_time += cfd_time
+                progress.update(cfd_status=cfd_diagnostics["cfd_convergence_status"])
                 print(f"Actual vertices: {nodes}\nActual triangles: {triangles}\nRemeshing status: {status}\n"
                       f"Adaptation runtime: {adaptation_time:.3f} s\nCFD runtime: {cfd_time:.3f} s\n"
                       f"Total step runtime: {step_time:.3f} s\nStep completed.", flush=True)
+
+            progress.update(completed_cycles=cycle)
+            progress.launch("--export", str(cycle))
 
         print("\n" + "=" * 60 + "\nWORKFLOW COMPLETED\n" + "=" * 60)
         print(f"CFD solver: {solver}\nSimulation case: {case.name}\nRun identifier: {run.name}\n"
@@ -895,11 +929,14 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
               f"Results directory: {run}\nFinal mesh: {current_mesh}\nFinal restart: {current_solution}\n"
               f"Final CFD solution: {vtu}\nGlobal ParaView animation: {run / 'adaptation.pvd'}\n"
               f"Workflow history: {run / 'adaptation_history.csv'}", flush=True)
+        progress.update(phase="complete", status="completed")
+        progress.launch("--export", "workflow")
         return run
     except BaseException as error:
         # KeyboardInterrupt is deliberately included; retain every partial file.
         # Cleanup of a solver/container is exclusively the runner's concern.
         message = f"Workflow stopped at {location}: {type(error).__name__}: {error}\nResults retained: {run}\n"
+        progress.update(status="interrupted" if isinstance(error, KeyboardInterrupt) else "failed")
         print(message, file=sys.stderr, flush=True)
         try:
             (run / "failure.txt").write_text(message, encoding="utf-8")
@@ -913,6 +950,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", metavar="PATH",
                         help="Initial mesh, reference CFD config and adaptation config, in that order.")
+    parser.add_argument("--monitor", action=argparse.BooleanOptionalAction, default=False,
+                        help="Open a separate live convergence window (default: off).")
     arguments = parser.parse_args()
     if len(arguments.paths) not in (0, 3):
         parser.error("Provide all three positional paths or none of them.")
@@ -931,7 +970,7 @@ def main():
             adaptation_path, _ = request_input_file(
                 "\nEnter the adaptation configuration path:", {".cfg", ".txt"}, read_adaptation_config)
             print("Adaptation configuration successfully loaded.", flush=True)
-        adaptive_workflow(mesh_path, config_path, adaptation_path)
+        adaptive_workflow(mesh_path, config_path, adaptation_path, monitor=arguments.monitor)
     except (KeyboardInterrupt, EOFError):
         print("\nWorkflow interrupted. Existing results have been retained.", file=sys.stderr)
         return 130
