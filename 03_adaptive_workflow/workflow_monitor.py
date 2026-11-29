@@ -272,11 +272,14 @@ def draw_remeshing(fig, data, directory):
     panels = (
         ("Vertices", (("actual_nodes", "Actual"), ("target_nodes", "Target"))),
         ("Conforming edge fraction", (("global_conformity", "All"), ("interior_conformity", "Interior"),
-                                       ("boundary_conformity", "Boundary"))),
+                                       ("boundary_conformity", "Boundary"),
+                                       ("pure_interior_conformity", "Pure interior"))),
         ("Metric length error", (("global_edge_rms", "Edge RMS"), ("global_violation_rms", "Global violation RMS"),
-                                 ("constrained_violation_rms", "Constrained violation RMS"))),
+                                 ("constrained_violation_rms", "Constrained violation RMS"),
+                                 ("pure_interior_violation_rms", "Pure interior violation RMS"))),
         ("Metric mean ratio", (("metric_quality_min", "Minimum"), ("metric_quality_median", "Median"),
-                               ("metric_quality_p05", "5th percentile"))),
+                               ("metric_quality_p05", "5th percentile"),
+                               ("pure_interior_quality_min", "Pure interior minimum"))),
         ("Accepted operations", (("split_accepted", "Split"), ("collapse_accepted", "Collapse"),
                                  ("swap_accepted", "Swap"), ("relocation_accepted", "Relocate"))),
         ("Topology activity", (("topology_activity", "Topology activity"),)),
@@ -540,6 +543,7 @@ REMESH_STATUS = {
     "invalid_mesh": "Invalid mesh",
     "strict_convergence": "Strict convergence", "constrained_convergence": "Constrained convergence",
     "stagnation": "Stagnation", "numerical_failure": "Numerical failure",
+    "interior_convergence": "Pure interior convergence",
 }
 CFD_STATUS = {
     "pending": "Awaiting CFD", "running": "Solving", "checking outputs": "Checking outputs",
@@ -592,6 +596,7 @@ class LiveDashboard:
 
         self.fig, self.data = fig, data
         self.view = None
+        self.pure_mode = False
         self.follow = True
         self.axes = []
         self.legend_keys = None
@@ -640,12 +645,13 @@ class LiveDashboard:
         self.last_phase = None
         self.refresh()
 
-    def set_view(self, index):
-        if index == self.view:
+    def set_view(self, index, *, pure=False):
+        if index == self.view and pure == self.pure_mode:
             return
         from matplotlib.ticker import MaxNLocator
 
         self.view = index
+        self.pure_mode = pure
         self.changed = None
         self.legend_keys = None
         for axis in self.axes:
@@ -680,7 +686,7 @@ class LiveDashboard:
             first.set(ylabel="Conforming edge fraction", ylim=(0, 1.035))
             middle.set(ylabel="Metric mean ratio", ylim=(0, 1))
             last.set_ylabel("Metric violation RMS")
-            for axis, key, label, color, linestyle in (
+            series = (
                 (first, "interior_conformity", "Interior", "#bf5c27", "-"),
                 (first, "boundary_conformity", "Boundary", "#287861", "--"),
                 (middle, "metric_quality_min", "Minimum", "#2763a5", "-"),
@@ -688,14 +694,26 @@ class LiveDashboard:
                 (middle, "metric_quality_median", "Median", "#bf5c27", "-."),
                 (last, "global_violation_rms", "Global", "#7a5596", "-"),
                 (last, "constrained_violation_rms", "Constrained", "#157c80", "--"),
-            ):
+            )
+            if pure:
+                series = (
+                    (first, "global_conformity", "Global", "#777777", "--"),
+                    (first, "pure_interior_conformity", "Pure interior", "#2763a5", "-"),
+                    (middle, "pure_interior_quality_min", "Interior minimum", "#2763a5", "-"),
+                    (middle, "pure_interior_quality_p05", "Interior p5", "#287861", "--"),
+                    (middle, "pure_interior_quality_median", "Interior median", "#bf5c27", "-."),
+                    (middle, "metric_quality_min", "Global minimum", "#777777", ":"),
+                    (last, "global_violation_rms", "Global", "#7a5596", "-"),
+                    (last, "pure_interior_violation_rms", "Pure interior", "#2763a5", "--"),
+                )
+            for axis, key, label, color, linestyle in series:
                 self.curves[key], = axis.plot([], [], label=label, color=color, linestyle=linestyle,
                                               linewidth=1.6)
             first.axhline(1., linewidth=1, linestyle=":", color="#4b5f6b", label="Strict conformity")
             self.reference = middle.axhline(0., linewidth=1, linestyle=":", color="#4b5f6b",
                                             label="Final threshold", visible=False)
             first.legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=3)
-            middle.legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=2)
+            middle.legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=3 if pure else 2)
         for button_index, button in enumerate(self.buttons):
             color = "#cadfee" if button_index == index else "#edf1f4"
             button.color = color
@@ -725,16 +743,18 @@ class LiveDashboard:
                 axis.relim(visible_only=True)
                 axis.autoscale_view()
         else:
+            residual = "pure_interior_violation_rms" if self.pure_mode else "constrained_violation_rms"
             constrained = any(math.isfinite(value)
-                              for value in self.curves["constrained_violation_rms"].get_ydata())
+                              for value in self.curves[residual].get_ydata())
             if constrained != self.constrained_legend:
                 handles = [self.curves["global_violation_rms"]]
                 if constrained:
-                    handles.append(self.curves["constrained_violation_rms"])
+                    handles.append(self.curves[residual])
                 self.axes[2].legend(handles=handles, loc="upper right", fontsize=9)
                 self.constrained_legend = constrained
             if math.isfinite(threshold) and self.legend_keys is None:
-                self.axes[1].legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=2)
+                self.axes[1].legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9,
+                                    ncol=3 if self.pure_mode else 2)
                 self.legend_keys = True
             self.axes[0].set_xlim(-.25, max(1., points[-1] + .25) if points else 1.)
             self.axes[2].relim(visible_only=True)
@@ -835,11 +855,12 @@ class LiveDashboard:
             if signature != self.changed:
                 self.update_curves(rows, columns, columns["iteration"], threshold)
         else:
+            self.set_view(1, pure="pure_interior_quality_min" in last_pass)
             limit = state.get("max_passes") or last_pass.get("max_passes") or self.schedule.get("passes")
             status = state.get("remeshing_status") or last_pass.get("status")
             if status == "running" and last_pass.get("status") in (
                     "stationary", "iteration_limit", "converged", "strict_convergence",
-                    "constrained_convergence", "stagnation"):
+                    "constrained_convergence", "interior_convergence", "stagnation"):
                 status = last_pass["status"]
             if run_status in ("interrupted", "producer exited") and status in ("running", "initial"):
                 status = run_status
@@ -866,6 +887,16 @@ class LiveDashboard:
                 f"Remesh  {display_number(last_pass.get('remeshing_seconds'), ',.1f')} s" if adaptive else
                 f"Current remesh  {display_number(last_pass.get('remeshing_seconds'), ',.1f')} s",
             )
+            if self.pure_mode:
+                values = (
+                    values[0],
+                    f"Interior quality min  {display_number(last_pass.get('pure_interior_quality_min'), '.3f')}",
+                    f"Interior max violation  {display_number(last_pass.get('pure_interior_violation_max'), '.3f')}",
+                    f"Global quality min  {display_number(last_pass.get('metric_quality_min'), '.3f')}",
+                    f"Unresolved marked edges  {display_number(last_pass.get('unresolved_marked_boundary_violations'), ',.0f')}",
+                    f"Interior assessed  {display_number(last_pass.get('pure_interior_quality_fraction'), '.1%')} triangles"
+                    f" / {display_number(last_pass.get('pure_interior_edge_fraction'), '.1%')} edges",
+                )
             frozen = number(last_pass.get("frozen_boundary_violations"))
             warning = f"Strict convergence impossible · {int(frozen):,} frozen edges violate the length thresholds." \
                 if frozen > 0 else ""
@@ -876,6 +907,8 @@ class LiveDashboard:
                 warning = "Invalid mesh · An existing mesh validity check failed."
             elif status == "numerical_failure":
                 warning = "Numerical failure · Review the run failure report."
+            elif status == "interior_convergence":
+                warning = "Pure interior convergence · Boundary-adjacent metric defects may remain."
             self.warning.set_text(warning)
             threshold = number(last_pass.get("quality_threshold"))
             signature = (directory, len(remesh_rows), str(threshold))

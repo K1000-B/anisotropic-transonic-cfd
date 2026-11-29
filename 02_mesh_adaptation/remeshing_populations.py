@@ -4,6 +4,19 @@ from dataclasses import dataclass
 
 import numpy as np
 
+EDGE_FIELDS = (
+    "edge_count", "edge_fraction", "conformity", "short_count", "long_count",
+    "violation_rms", "violation_max", "unavoidable_violations", "blocked_violations",
+    "unresolved_violations", "other_unresolved_violations", "unresolved_share", "contains_worst_edge",
+)
+QUALITY_FIELDS = (
+    "quality_count", "quality_fraction", "quality_min", "quality_p05", "quality_median",
+    "quality_below_count", "quality_below_fraction", "quality_below_share", "contains_worst_triangle",
+)
+POPULATION_FIELDS = tuple(population+"_"+field for population in
+                          ("all", "pure_interior", "boundary_influenced")
+                          for field in EDGE_FIELDS+QUALITY_FIELDS) + ("unresolved_marked_boundary_violations",)
+
 
 @dataclass
 class Populations:
@@ -86,8 +99,9 @@ class OperationPopulations:
 
     def __init__(self, mesh):
         self.mesh = mesh
+        edges = mesh.edges.ids()
         self.boundary_vertices = set(mesh.edges.endpoints[
-            mesh.edges.ids()[mesh.edges.frozen[mesh.edges.ids()]]].ravel().tolist())
+            edges[mesh.edges.frozen[edges]]].ravel().tolist())
 
     def population(self, operation, slot):
         mesh = self.mesh

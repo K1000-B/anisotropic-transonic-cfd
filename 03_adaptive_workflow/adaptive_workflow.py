@@ -40,6 +40,7 @@ from extract_solution import (
 from boundary_reference import BoundaryReference
 from mesh_adaptation import MeshValidationError, bounded_metric, mesh_adaptation, triangle_geometry
 from remeshing_convergence import ConvergenceSettings
+from remeshing_populations import POPULATION_FIELDS
 from run_simulation import (
     CONTAINER_NAME, N_CORES, host_to_container_path, inspect_container, run_simulation,
 )
@@ -49,7 +50,7 @@ from workflow_progress import WorkflowProgress
 CYCLE_KEYS = ("SUBITER", "BUDGET", "FLOW_ITER", "HMINS", "P_NORMS", "ARMAXS")
 GLOBAL_KEYS = ("SENSOR", "CHORD", "HMAX", "EPSILON", "COLLAPSE_THRESHOLD",
                "SPLIT_THRESHOLD", "REMESH_MAX_ITER")
-BOOLEAN_KEYS = ("BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE")
+BOOLEAN_KEYS = ("BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE", "REMESH_INTERIOR_CONVERGENCE")
 CONVERGENCE_KEYS = {
     "REMESH_CONVERGENCE_WINDOW": "window",
     "REMESH_MIN_CONFORMITY": "minimum_conformity",
@@ -79,6 +80,7 @@ HISTORY_FIELDS = (
     "constrained_conformity constrained_violation_rms constrained_violation_max "
     "actual_flow_iterations cfd_convergence_status final_history_values"
 ).split()
+HISTORY_FIELDS.extend(POPULATION_FIELDS)
 
 # Filenames that SU2 writes, rather than reads. All are confined to a solve's
 # fresh directory; their original contents/formats remain otherwise unchanged.
@@ -685,7 +687,7 @@ def write_manifest(run_directory, inputs, dependencies, container_info, paramete
                ("adaptive_workflow.py", "workflow_progress.py", "workflow_monitor.py")]
     sources += [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
                 ("extract_solution.py", "mesh_adaptation.py", "boundary_reference.py",
-                 "remeshing_convergence.py", "remeshing_history.py", "run_simulation.py")]
+                 "remeshing_convergence.py", "remeshing_populations.py", "remeshing_history.py", "run_simulation.py")]
     manifest = {
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "python_version": sys.version, "numpy_version": np.__version__,
@@ -699,6 +701,7 @@ def write_manifest(run_directory, inputs, dependencies, container_info, paramete
         "mpi_processes": N_CORES,
         "boundary_adaptation": parameters["BOUNDARY_ADAPTATION"],
         "practical_convergence": parameters["BOUNDARY_ADAPTATION"] and parameters["REMESH_PRACTICAL_CONVERGENCE"],
+        "interior_convergence": all(parameters[key] for key in BOOLEAN_KEYS),
         "convergence_settings": asdict(parameters["CONVERGENCE_SETTINGS"]),
         "evidence_status": "execution_record_only; numerical_and_physical_validation_not_established",
     }
@@ -899,13 +902,14 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                     diagnostics=diagnostics, history_path=cycle_directory / "remeshing_history.csv",
                     stage=solver, cycle=cycle, subiteration=subiteration, on_remeshing=mark_remeshing,
                     boundary_reference=boundary_reference, convergence=convergence,
+                    interior_convergence=parameters["REMESH_INTERIOR_CONVERGENCE"],
                 )
                 adaptation_time = time.perf_counter() - timer
                 total_remeshing_time += time.perf_counter() - remeshing_started
                 progress.update(phase="post-processing", remeshing_seconds=total_remeshing_time,
                                 remeshing_status=status)
                 if status not in ("converged", "stationary", "iteration_limit", "strict_convergence",
-                                  "constrained_convergence", "stagnation"):
+                                  "constrained_convergence", "interior_convergence", "stagnation"):
                     raise ValueError(f"Unknown remeshing status: {status}")
                 try:
                     adapted_data = validate_mesh(new_mesh)
@@ -917,6 +921,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                 del adapted_data
                 if status == "constrained_convergence":
                     print("Remeshing satisfied the configured geometry-constrained tolerances.", flush=True)
+                elif status == "interior_convergence":
+                    print("Pure interior convergence reached; boundary-adjacent metric defects may remain.", flush=True)
                 elif status not in ("converged", "strict_convergence"):
                     print(f"Remeshing ended with {status}.", flush=True)
                 print("[3/4] Generating mesh plot", flush=True)

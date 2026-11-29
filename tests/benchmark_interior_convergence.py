@@ -44,6 +44,7 @@ def main():
     spec.loader.exec_module(module)
     from boundary_reference import BoundaryReference
     from remeshing_convergence import ConvergenceSettings
+    from remeshing_history import RemeshingHistory
 
     if args.input:
         if args.baseline is None or controls is None:
@@ -66,7 +67,13 @@ def main():
         minimum, maximum, epsilon, low, high = 1e-4, 10., 1e-8, .707, 1.41
 
     digest = hashlib.sha256()
+    pass_digests = []
     if args.trace:
+        record = RemeshingHistory.record
+        def record_trace(self, *parameters, **keywords):
+            pass_digests.append(digest.hexdigest())
+            return record(self, *parameters, **keywords)
+        RemeshingHistory.record = record_trace
         def traced(method, index):
             def call(self, slot, *parameters):
                 endpoints = (slot, -1) if index == 3 else tuple(self.mesh.edges.endpoints[slot])
@@ -103,7 +110,8 @@ def main():
                   source_metric_sha256=tensors["sha256"], max_passes=args.passes, policy=args.policy,
                   input_sha256=hashlib.sha256(input_path.read_bytes()).hexdigest(),
                   mesh_sha256=hashlib.sha256((args.output / "mesh.su2").read_bytes()).hexdigest(),
-                  decisions_sha256=digest.hexdigest() if args.trace else None)
+                  decisions_sha256=digest.hexdigest() if args.trace else None,
+                  pass_decisions_sha256=pass_digests)
     (args.output / "result.json").write_text(json.dumps(result, indent=2)+"\n")
 
 

@@ -49,13 +49,15 @@ class ConvergenceSettings:
 
 
 class ConvergenceTracker:
-    def __init__(self, mesh, remesher, quality_threshold, settings=None):
+    def __init__(self, mesh, remesher, quality_threshold, settings=None, *, interior_convergence=True):
         self.mesh = mesh
         self.low, self.high = remesher.collapse_threshold, remesher.split_threshold
         self.boundary_collapse = remesher.boundary_collapse
         self.quality_threshold = quality_threshold
         self.settings = settings
+        self.interior_convergence = interior_convergence
         self.window = deque(maxlen=settings.window if settings is not None else 1)
+        self.interior_window = deque(maxlen=self.window.maxlen)
         self.rejected = {}
         self.last = {}
         self.segment_lengths = []
@@ -138,6 +140,12 @@ class ConvergenceTracker:
                 self.last["constrained_violation_max"], qmin, sum(accepted[:3]) / len(v),
                 float(np.sqrt(np.mean(distances**2))) if distances.size else 0.,
             ))
+            self.interior_window.append((
+                self.last["pure_interior_edge_count"], self.last["pure_interior_quality_count"],
+                self.last["pure_interior_conformity"], self.last["pure_interior_violation_rms"],
+                self.last["pure_interior_violation_max"], self.last["pure_interior_quality_min"],
+                self.last["unresolved_marked_boundary_violations"],
+            ))
 
     def termination(self):
         settings = self.settings
@@ -152,6 +160,13 @@ class ConvergenceTracker:
                and maximum <= settings.maximum_violation and quality >= self.quality_threshold
                for conformity, rms, maximum, quality, _, _ in self.window):
             return "constrained_convergence"
+        if self.interior_convergence and len(self.interior_window) == settings.window:
+            if all(edges > 0 and triangles > 0 and boundary_defects == 0
+                   and conformity >= settings.minimum_conformity and rms <= settings.maximum_rms
+                   and maximum <= settings.maximum_violation and quality >= self.quality_threshold
+                   for edges, triangles, conformity, rms, maximum, quality, boundary_defects
+                   in self.interior_window):
+                return "interior_convergence"
 
         defect = [(1. - conformity, rms, maximum, max(self.quality_threshold - quality, 0.))
                   for conformity, rms, maximum, quality, _, _ in self.window]

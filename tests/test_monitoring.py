@@ -217,6 +217,31 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(live.view, 1)
             self.assertIn("Invalid mesh", live.warning.get_text())
 
+    def test_pure_interior_view_identifies_the_assessed_population(self):
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.figure import Figure
+
+        with tempfile.TemporaryDirectory() as work:
+            run = Path(work)
+            append_rows(run / "remeshing_history.csv", [dict(
+                status="interior_convergence", **{"pass": 10}, quality_threshold=.20,
+                global_conformity=.98, pure_interior_conformity=.999,
+                metric_quality_min=.10, pure_interior_quality_min=.47,
+                pure_interior_quality_p05=.90, pure_interior_quality_median=.98,
+                global_violation_rms=.12, pure_interior_violation_rms=.002,
+                pure_interior_violation_max=.16, pure_interior_quality_fraction=.97,
+                pure_interior_edge_fraction=.96, unresolved_marked_boundary_violations=0)])
+            fig = Figure(figsize=(13.2, 7.6))
+            FigureCanvasAgg(fig)
+            dashboard = LiveDashboard(fig, RunData(run))
+            dashboard.refresh()
+            self.assertEqual(len(dashboard.axes), 3)
+            self.assertTrue(dashboard.pure_mode)
+            self.assertIn("Boundary-adjacent metric defects may remain", dashboard.warning.get_text())
+            self.assertIn("97.0%", dashboard.indicators[-1].get_text())
+            self.assertEqual(dashboard.curves["pure_interior_quality_min"].get_ydata(), [.47])
+            self.assertEqual(dashboard.axes[1].get_ylim(), (0., 1.))
+
     def test_live_clock_includes_flushed_remeshing_time_with_restricted_process_access(self):
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.figure import Figure
@@ -297,7 +322,7 @@ class MonitorTests(unittest.TestCase):
 
         def adapted(**options):
             options["on_remeshing"]()
-            return "stationary"
+            return "interior_convergence"
 
         with (tempfile.TemporaryDirectory() as work,
               patch.object(workflow, "inspect_container", return_value={"State": {"Running": False}}),

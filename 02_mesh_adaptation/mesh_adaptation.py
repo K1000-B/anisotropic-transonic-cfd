@@ -1726,14 +1726,16 @@ class MeshAdaptation:
                 float(quality.min()), float(np.median(quality)),
                 float(np.sqrt(np.mean((lengths-1)**2))))
 
-    def run(self, max_iterations, diagnostics, *, history=None, started=None, convergence=None):
+    def run(self, max_iterations, diagnostics, *, history=None, started=None, convergence=None,
+            interior_convergence=True):
         m, r = self.mesh, self.remesher
         e, v = m.edges, m.vertices
         tracker = None
         if m.boundary_reference is not None:
             from remeshing_convergence import ConvergenceTracker
 
-            tracker = ConvergenceTracker(m, r, FINAL_QUALITY, convergence)
+            tracker = ConvergenceTracker(m, r, FINAL_QUALITY, convergence,
+                                         interior_convergence=interior_convergence)
             r.tracker = tracker
         totals = dict(split_count=0, collapse_count=0, swap_count=0, relocation_count=0)
         boundary_totals = dict(boundary_split_count=0, boundary_collapse_count=0,
@@ -1931,7 +1933,8 @@ def adapt_mesh(
     history=None,
     boundary_reference=None,
     boundary_collapse=True,
-    convergence=None
+    convergence=None,
+    interior_convergence=True
 ):
     """Perform the prescribed remeshing passes with fixed source metrics."""
     started = perf_counter() if history is not None else None
@@ -1948,7 +1951,8 @@ def adapt_mesh(
     adaptation = MeshAdaptation(mesh, remesher)
     if history is None and convergence is None:
         return adaptation.run(max_iterations, diagnostics)
-    return adaptation.run(max_iterations, diagnostics, history=history, started=started, convergence=convergence)
+    return adaptation.run(max_iterations, diagnostics, history=history, started=started, convergence=convergence,
+                          interior_convergence=interior_convergence)
 
 
 # ============================================================
@@ -2066,7 +2070,8 @@ def mesh_adaptation(
     on_remeshing=None,
     boundary_reference=None,
     boundary_collapse=True,
-    convergence=None
+    convergence=None,
+    interior_convergence=True
 ):
     """
     Construct the optimal bounded metric and adapt the mesh.
@@ -2314,7 +2319,7 @@ def mesh_adaptation(
     history_options = {}
     if boundary_reference is not None:
         history_options.update(boundary_reference=boundary_reference, boundary_collapse=boundary_collapse,
-                               convergence=convergence)
+                               convergence=convergence, interior_convergence=interior_convergence)
     if history_path is not None:
         from remeshing_history import RemeshingHistory
 
@@ -2442,6 +2447,8 @@ def main():
                         help='Append pass diagnostics to this CSV file.')
     parser.add_argument('--baseline-mesh', type=Path,
                         help='Original polygonal SU2 mesh for adaptive boundaries across calls.')
+    parser.add_argument('--interior-convergence', action=argparse.BooleanOptionalAction, default=True,
+                        help='Permit pure interior convergence with baseline and practical convergence.')
     args = parser.parse_args()
 
     try:
