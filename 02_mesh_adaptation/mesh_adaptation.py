@@ -1006,7 +1006,8 @@ class _Slots:
 class Mesh:
     """Working triangle mesh, stable entity IDs and committed property caches."""
 
-    def __init__(self, points, triangles, boundary_edges, boundary_tags, boundary_nodes, field):
+    def __init__(self, points, triangles, boundary_edges, boundary_tags, boundary_nodes, field,
+                 *, boundary_reference=None):
         self.boundary_edges = np.array(boundary_edges, dtype=np.int64, copy=True).reshape(-1, 2)
         self.boundary_tags = np.asarray(boundary_tags, dtype=str).copy()
         if len(self.boundary_edges) != len(self.boundary_tags):
@@ -1014,7 +1015,18 @@ class Mesh:
         self.boundaries = {edge_key(a, b) for a, b in self.boundary_edges.tolist()}
         if len(self.boundaries) != len(self.boundary_edges):
             raise MeshValidationError('Duplicate marked boundary edge.')
-        self.protected = np.union1d(self.boundary_edges.ravel(), boundary_nodes)
+        boundary_vertices = np.unique(self.boundary_edges)
+        protected_vertices = np.union1d(boundary_vertices, boundary_nodes)
+        self.boundary_reference = boundary_reference
+        self.permanent_boundary = set(boundary_vertices.tolist())
+        self.boundary_segments = {}
+        if boundary_reference is not None:
+            (self.permanent_boundary, self.boundary_segments, self.boundary_edges,
+             self.boundary_tags) = self._match_boundary(points, self.boundary_edges, self.boundary_tags)
+            extra = np.setdiff1d(boundary_nodes, boundary_vertices)
+            self.protected = np.union1d(sorted(self.permanent_boundary), extra).astype(np.int64)
+        else:
+            self.protected = protected_vertices
         self.protected_points = points[self.protected].copy()
 
         triangles = np.asarray(triangles, dtype=np.int64)
@@ -1045,7 +1057,7 @@ class Mesh:
         vertices.xy[:n] = points
         vertices.origin[:n] = np.arange(n)
         vertices.protected[:n] = False
-        vertices.protected[self.protected] = True
+        vertices.protected[protected_vertices] = True
         t.nodes[:nt], t.edges[:nt] = triangles, triangle_edges
         e.endpoints[:ne], e.owners[:ne] = edges, owners
         e.generation[:ne] = 0
@@ -1108,12 +1120,29 @@ class Mesh:
             raise MeshValidationError('Invalid working edge ownership or boundary connectivity.')
         if not np.all(t.active[owners[owners >= 0]]) or not np.all(v.active[t.nodes[faces]]):
             raise MeshValidationError('Inactive ownership or triangle vertex.')
-        if not np.array_equal(v.xy[self.protected], self.protected_points):
-            raise MeshValidationError('A protected vertex moved.')
+        if not (np.all(v.active[self.protected])
+                and np.array_equal(v.xy[self.protected], self.protected_points)):
+            raise MeshValidationError('A permanent protected vertex moved or was removed.')
+        if self.boundary_reference is not None:
+            marked = e.endpoints[edges[e.frozen[edges]]]
+            keys = [tuple(edge) for edge in marked.tolist()]
+            if set(keys) != self.boundary_segments.keys() or not np.all(v.protected[marked]):
+                raise MeshValidationError('Invalid working boundary associations.')
+            tags = [self.boundary_reference.segments[self.boundary_segments[key]][2] for key in keys]
+            permanent, associations, ordered, markers = self._match_boundary(v.xy, marked, tags)
+            if permanent != self.permanent_boundary or associations != self.boundary_segments:
+                raise MeshValidationError('Working boundary associations changed unexpectedly.')
+            self.boundary_edges, self.boundary_tags = ordered, markers
         if abs(float(t.area[faces].sum())-self.original_area) > 1e-9*self.original_area:
             raise MeshValidationError('Physical domain area changed.')
         if check_fans:
             self._validate_fans(faces)
+
+    def _match_boundary(self, points, edges, tags):
+        try:
+            return self.boundary_reference.match(points, edges, tags)
+        except ValueError as error:
+            raise MeshValidationError(str(error)) from error
 
     def _validate_fans(self, faces):
         # In a 2-manifold, a corner's oriented outgoing edge leads to the
@@ -1722,7 +1751,8 @@ def adapt_mesh(
     max_iterations,
     diagnostics=None,
     *,
-    history=None
+    history=None,
+    boundary_reference=None
 ):
     """Perform the prescribed remeshing passes with fixed source metrics."""
     started = perf_counter() if history is not None else None
@@ -1732,7 +1762,8 @@ def adapt_mesh(
             or not np.array_equal(source_points, field.points)
             or not np.array_equal(source_triangles, field.triangles)):
         field = _CallbackMetric(metric_at, metric_length, metric_midpoint)
-    mesh = Mesh(source_points, source_triangles, boundary_edges, boundary_tags, boundary_nodes, field)
+    mesh = Mesh(source_points, source_triangles, boundary_edges, boundary_tags, boundary_nodes, field,
+                boundary_reference=boundary_reference)
     remesher = Remesher(mesh, field, collapse_threshold, split_threshold)
     adaptation = MeshAdaptation(mesh, remesher)
     if history is None:
