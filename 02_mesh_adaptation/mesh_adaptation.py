@@ -1018,6 +1018,7 @@ class Mesh:
         boundary_vertices = np.unique(self.boundary_edges)
         protected_vertices = np.union1d(boundary_vertices, boundary_nodes)
         self.boundary_reference = boundary_reference
+        self.boundary_dirty = False
         self.permanent_boundary = set(boundary_vertices.tolist())
         self.boundary_segments = {}
         if boundary_reference is not None:
@@ -1124,15 +1125,7 @@ class Mesh:
                 and np.array_equal(v.xy[self.protected], self.protected_points)):
             raise MeshValidationError('A permanent protected vertex moved or was removed.')
         if self.boundary_reference is not None:
-            marked = e.endpoints[edges[e.frozen[edges]]]
-            keys = [tuple(edge) for edge in marked.tolist()]
-            if set(keys) != self.boundary_segments.keys() or not np.all(v.protected[marked]):
-                raise MeshValidationError('Invalid working boundary associations.')
-            tags = [self.boundary_reference.segments[self.boundary_segments[key]][2] for key in keys]
-            permanent, associations, ordered, markers = self._match_boundary(v.xy, marked, tags)
-            if permanent != self.permanent_boundary or associations != self.boundary_segments:
-                raise MeshValidationError('Working boundary associations changed unexpectedly.')
-            self.boundary_edges, self.boundary_tags = ordered, markers
+            self._validate_boundary(edges)
         if abs(float(t.area[faces].sum())-self.original_area) > 1e-9*self.original_area:
             raise MeshValidationError('Physical domain area changed.')
         if check_fans:
@@ -1143,6 +1136,19 @@ class Mesh:
             return self.boundary_reference.match(points, edges, tags)
         except ValueError as error:
             raise MeshValidationError(str(error)) from error
+
+    def _validate_boundary(self, edge_ids):
+        e, v = self.edges, self.vertices
+        marked = e.endpoints[edge_ids[e.frozen[edge_ids]]]
+        keys = [tuple(edge) for edge in marked.tolist()]
+        if set(keys) != self.boundary_segments.keys() or not np.all(v.protected[marked]):
+            raise MeshValidationError('Invalid working boundary associations.')
+        tags = [self.boundary_reference.segments[self.boundary_segments[key]][2] for key in keys]
+        permanent, associations, ordered, markers = self._match_boundary(v.xy, marked, tags)
+        if permanent != self.permanent_boundary or associations != self.boundary_segments:
+            raise MeshValidationError('Working boundary associations changed unexpectedly.')
+        self.boundary_edges, self.boundary_tags = ordered, markers
+        self.boundary_dirty = False
 
     def _validate_fans(self, faces):
         # In a 2-manifold, a corner's oriented outgoing edge leads to the
@@ -1219,7 +1225,7 @@ class Mesh:
     def set_vertex(self, i, vertex):
         self.vertices.xy[i], self.vertices.metric[i], self.vertices.hint[i], self.vertices.origin[i] = vertex
 
-    def replace(self, old_ids, new, properties, changes, integrals):
+    def replace(self, old_ids, new, properties, changes, integrals, boundary_edits=None):
         """Commit verified connectivity and properties, retaining surviving edges."""
         t, e = self.triangles, self.edges
         detached = set()
@@ -1267,8 +1273,21 @@ class Mesh:
                 e.release(edge)
         for key, integral in integrals.items():
             self.save_integration(self.edge_ids[key], integral)
+        if boundary_edits is not None:
+            self.boundary_dirty = True
+            removed, added = boundary_edits
+            for key in removed:
+                del self.boundary_segments[key]
+                self.boundaries.remove(key)
+            for key, segment in added.items():
+                self.boundary_segments[key] = segment
+                self.boundaries.add(key)
+                e.frozen[self.edge_ids[key]] = True
+                self.vertices.protected[list(key)] = True
 
     def export(self):
+        if self.boundary_dirty:
+            self._validate_boundary(self.edges.ids())
         vertices = self.vertices.ids()
         ids = np.full(self.vertices.size, -1, dtype=np.int64)
         ids[vertices] = np.arange(len(vertices))
@@ -1292,10 +1311,11 @@ class _CallbackMetric:
 class Remesher:
     """Validate, then commit, split/collapse/swap/relocation cavities."""
 
-    def __init__(self, mesh, field, collapse_threshold, split_threshold):
+    def __init__(self, mesh, field, collapse_threshold, split_threshold, *, boundary_collapse=True):
         self.mesh, self.field = mesh, field
         self.collapse_threshold, self.split_threshold = collapse_threshold, split_threshold
         self.exact_field = isinstance(field, MetricField)
+        self.boundary_collapse = boundary_collapse and mesh.boundary_reference is not None
         self.history = None
         self.rejection_reason = "other"
 
@@ -1397,14 +1417,52 @@ class Remesher:
                 edges[key] = count+1, balance+(1 if u < v else -1)
         return edges
 
-    def _candidate_topology(self, old_ids, new):
+    def _boundary_span(self, keys, perimeter, segment, changes):
+        """Check one directed, contiguous subchain of a baseline segment."""
+        reference = self.mesh.boundary_reference
+        intervals, directions = [], set()
+        for key in keys:
+            a, b = key
+            s, t = (reference.parameter(segment, changes[i][0] if i in changes
+                                        else self.mesh.vertices.xy[i]) for i in (a, b))
+            balance = perimeter.get(key, 0)
+            if s is None or t is None or s == t or abs(balance) != 1:
+                return None
+            intervals.append((min(s, t), max(s, t)))
+            directions.add(balance if s < t else -balance)
+        intervals.sort()
+        if len(directions) != 1 or any(left[1] != right[0]
+                                       for left, right in zip(intervals, intervals[1:])):
+            return None
+        return intervals[0][0], intervals[-1][1], directions.pop()
+
+    def _candidate_topology(self, old_ids, new, changes, boundary_edits):
         m = self.mesh
         if not new or len({tuple(sorted(t)) for t in new}) != len(new):
             return None
         old_edges = self._cavity_edges(m.triangles.nodes[list(old_ids)].tolist())
         new_edges = self._cavity_edges(new)
-        if ({e: balance for e, (_, balance) in old_edges.items() if balance}
-                != {e: balance for e, (_, balance) in new_edges.items() if balance}):
+        old_perimeter = {e: balance for e, (_, balance) in old_edges.items() if balance}
+        new_perimeter = {e: balance for e, (_, balance) in new_edges.items() if balance}
+        if boundary_edits is not None:
+            removed, added = boundary_edits
+            segment = next(iter(added.values()))
+            if (any(m.boundary_segments.get(key) != segment for key in removed)
+                    or any(key in m.boundary_segments for key in added)):
+                return None
+            old_span = self._boundary_span(removed, old_perimeter, segment, {})
+            new_span = self._boundary_span(added, new_perimeter, segment, changes)
+            if old_span is None or old_span != new_span:
+                return None
+            for key in removed:
+                if key in new_edges:
+                    return None
+                del old_perimeter[key]
+            for key in added:
+                if new_edges[key][0] != 1:
+                    return None
+                del new_perimeter[key]
+        if old_perimeter != new_perimeter:
             return None
         for e, (count, _) in new_edges.items():
             edge = m.edge_ids.get(e)
@@ -1435,7 +1493,8 @@ class Remesher:
             return self._reject("other")
         return integrals
 
-    def _replace(self, old, new, changes, *, improve=False, guard=False, seeded=None, diagonal=None):
+    def _replace(self, old, new, changes, *, improve=False, guard=False, seeded=None, diagonal=None,
+                 boundary_edits=None):
         reference = self._reference(old, guard)
         if not new:
             return self._reject("topology", False)
@@ -1443,12 +1502,18 @@ class Remesher:
         properties = self._candidate_geometry(new, stencil, changes, reference, improve)
         if properties is None:
             return False
-        keys = self._candidate_topology(old, new)
+        keys = self._candidate_topology(old, new, changes, boundary_edits)
         if keys is None:
             return self._reject("topology", False)
         integrals = self._candidate_integrals(keys, changes, reference[2], seeded or {})
         if integrals is None:
             return False
+        if guard and boundary_edits is not None:
+            # Reject a merge that would immediately qualify for boundary splitting.
+            for key in boundary_edits[1]:
+                length = integrals[key][0] if key in integrals else self.mesh.length(self.mesh.edge_ids[key])
+                if length > self.split_threshold:
+                    return self._reject("length", False)
         if diagonal is not None:
             old_edge, new_edge = diagonal
             old_length = self.mesh.length(old_edge)
@@ -1458,17 +1523,23 @@ class Remesher:
 
             if violation(integrals[new_edge][0]) > violation(old_length)+QUALITY_GAIN:
                 return self._reject("length", False)
-        self.mesh.replace(old, new, properties, changes, integrals)
+        self.mesh.replace(old, new, properties, changes, integrals, boundary_edits)
         return True
 
     def split(self, edge):
         m = self.mesh
-        if m.edges.frozen[edge]:
+        boundary = m.edges.frozen[edge]
+        if boundary and m.boundary_reference is None:
             return self._reject("boundary")
         a, b = m.edges.endpoints[edge].tolist()
         owners = sorted(m.owners(edge))
         vertex = m.vertices.next_id()
-        middle, children = self._middle(edge, a, b)
+        try:
+            middle, children = self._middle(edge, a, b)
+        except ValueError:
+            if not boundary:
+                raise
+            return self._reject("support")
         new = []
         for face in owners:
             t = m.triangles.nodes[face].tolist()
@@ -1485,12 +1556,39 @@ class Remesher:
                 if u > v and isinstance(support, tuple):
                     support = self.field._reverse(support)
                 seeded[edge_key(u, v)] = length, support
-        return vertex if self._replace(owners, new, {vertex: middle}, seeded=seeded) else None
+        edits = None
+        if boundary:
+            segment = m.boundary_segments[(a, b)]
+            edits = ({(a, b)}, {edge_key(a, vertex): segment, edge_key(vertex, b): segment})
+        return vertex if self._replace(owners, new, {vertex: middle}, seeded=seeded,
+                                       boundary_edits=edits) else None
+
+    def collapse_kind(self, edge):
+        """Identify the scheduled operation from live boundary ownership."""
+        m = self.mesh
+        if m.edges.frozen[edge]:
+            return "boundary_collapse"
+        a, b = m.edges.endpoints[edge]
+        return "interior_to_boundary" if m.vertices.protected[a] != m.vertices.protected[b] else "collapse"
+
+    def _collapse_to(self, keep, remove, patch, owners, changes, boundary_edits=None):
+        m = self.mesh
+        new = [tuple(keep if i == remove else i for i in m.triangles.nodes[face].tolist())
+               for face in sorted(patch-owners)]
+        if not self._replace(sorted(patch), new, changes, guard=True, boundary_edits=boundary_edits):
+            return False
+        m.vertices.release(remove)
+        return True
 
     def collapse(self, edge, fresh):
         m = self.mesh
         a, b = m.edges.endpoints[edge].tolist()
-        if m.vertices.protected[a] or m.vertices.protected[b]:
+        protected_a, protected_b = m.vertices.protected[a], m.vertices.protected[b]
+        boundary = m.edges.frozen[edge]
+        if (protected_a or protected_b) and (not self.boundary_collapse
+                                             or (protected_a and protected_b and not boundary)):
+            return self._reject("boundary", False)
+        if boundary and a in m.permanent_boundary and b in m.permanent_boundary:
             return self._reject("boundary", False)
         if a in fresh or b in fresh:
             return self._reject("other", False)
@@ -1500,13 +1598,27 @@ class Remesher:
         if m.neighbors(a) & m.neighbors(b) != opposite:
             return self._reject("topology", False)
         patch = m.vertex_triangles[a] | m.vertex_triangles[b]
-        new = [tuple(a if i == b else i for i in m.triangles.nodes[face].tolist())
-               for face in sorted(patch-owners)]
-        middle, _ = self._middle(edge, a, b)
-        if not self._replace(sorted(patch), new, {a: middle}, guard=True):
+        if boundary:
+            segment = m.boundary_segments[(a, b)]
+            self._reject("boundary")
+            for keep, remove in ((a, b), (b, a)):
+                if remove in m.permanent_boundary:
+                    continue
+                for neighbor in m.neighbors(remove) - {keep}:
+                    key = edge_key(remove, neighbor)
+                    if m.boundary_segments.get(key) == segment:
+                        edits = ({(a, b), key}, {edge_key(keep, neighbor): segment})
+                        if self._collapse_to(keep, remove, patch, owners, {}, edits):
+                            return True
+                        break
             return False
-        m.vertices.release(b)
-        return True
+        if protected_a or protected_b:
+            keep, remove = (a, b) if protected_a else (b, a)
+            if not any(edge_key(keep, neighbor) in m.boundary_segments for neighbor in m.neighbors(keep)):
+                return self._reject("boundary", False)
+            return self._collapse_to(keep, remove, patch, owners, {})
+        middle, _ = self._middle(edge, a, b)
+        return self._collapse_to(a, b, patch, owners, {a: middle})
 
     def swap(self, edge):
         m = self.mesh
@@ -1633,11 +1745,15 @@ class MeshAdaptation:
                 active_history.fresh = fresh
 
             ids = e.ids()
-            eligible = ids[(e.length[ids] > r.split_threshold) & ~e.frozen[ids]]
+            split_mask = e.length[ids] > r.split_threshold
+            if m.boundary_reference is None:
+                split_mask &= ~e.frozen[ids]
+            eligible = ids[split_mask]
             if active_history is not None:
                 active_history.eligible["split"] = len(eligible)
-                active_history.blocked["split"] = int(np.count_nonzero(
-                    (e.length[ids] > r.split_threshold) & e.frozen[ids]))
+                if m.boundary_reference is None:
+                    active_history.blocked["split"] = int(np.count_nonzero(
+                        (e.length[ids] > r.split_threshold) & e.frozen[ids]))
             eligible = eligible[np.argsort(-e.length[eligible], kind='stable')]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] > r.split_threshold:
@@ -1651,13 +1767,16 @@ class MeshAdaptation:
             ids = e.ids()
             # An edge ID can be reused during any topology phase. Snapshot
             # its generation as well as its slot and recheck before editing.
-            eligible = ids[~v.protected[e.endpoints[ids]].any(axis=1)]
+            protected_endpoints = v.protected[e.endpoints[ids]]
+            blocked = protected_endpoints.any(axis=1)
+            if r.boundary_collapse:
+                blocked = protected_endpoints.all(axis=1) & ~e.frozen[ids]
+            eligible = ids[~blocked]
             if active_history is not None:
                 active_history.eligible["collapse"] = int(np.count_nonzero(
                     e.length[eligible] < r.collapse_threshold))
                 active_history.blocked["collapse"] = int(np.count_nonzero(
-                    (e.length[ids] < r.collapse_threshold)
-                    & v.protected[e.endpoints[ids]].any(axis=1)))
+                    (e.length[ids] < r.collapse_threshold) & blocked))
             eligible = eligible[np.argsort(e.length[eligible], kind='stable')]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] < r.collapse_threshold:
@@ -1681,10 +1800,11 @@ class MeshAdaptation:
                         active_history.attempt("swap", accepted, r.rejection_reason)
 
             ids = v.ids()
+            free = ids[~v.protected[ids]]
             if active_history is not None:
-                active_history.eligible["relocation"] = len(ids)-len(m.protected)
-                active_history.blocked["relocation"] = len(m.protected)
-            for vertex in ids[~v.protected[ids]].tolist():
+                active_history.eligible["relocation"] = len(free)
+                active_history.blocked["relocation"] = len(ids)-len(free)
+            for vertex in free.tolist():
                 accepted = r.relocate(vertex)
                 n_move += accepted
                 if active_history is not None:
@@ -1718,7 +1838,7 @@ class MeshAdaptation:
         physical_quality = (QUALITY_FACTOR*m.triangles.area[m.triangles.ids()]
                             / np.sum(u*u+v*v+w*w, axis=1))
         ids = e.ids()
-        frozen = e.length[ids[e.frozen[ids]]]
+        frozen = e.length[ids[e.frozen[ids]]] if m.boundary_reference is None else np.empty(0)
         frozen_violations = int(np.count_nonzero((frozen < r.collapse_threshold)
                                                 | (frozen > r.split_threshold)))
         print(f'Physical quality: min={physical_quality.min():.6g}, '
@@ -1752,7 +1872,8 @@ def adapt_mesh(
     diagnostics=None,
     *,
     history=None,
-    boundary_reference=None
+    boundary_reference=None,
+    boundary_collapse=True
 ):
     """Perform the prescribed remeshing passes with fixed source metrics."""
     started = perf_counter() if history is not None else None
@@ -1764,7 +1885,8 @@ def adapt_mesh(
         field = _CallbackMetric(metric_at, metric_length, metric_midpoint)
     mesh = Mesh(source_points, source_triangles, boundary_edges, boundary_tags, boundary_nodes, field,
                 boundary_reference=boundary_reference)
-    remesher = Remesher(mesh, field, collapse_threshold, split_threshold)
+    remesher = Remesher(mesh, field, collapse_threshold, split_threshold,
+                        boundary_collapse=boundary_collapse)
     adaptation = MeshAdaptation(mesh, remesher)
     if history is None:
         return adaptation.run(max_iterations, diagnostics)
@@ -1883,7 +2005,9 @@ def mesh_adaptation(
     stage="standalone",
     cycle=1,
     subiteration=1,
-    on_remeshing=None
+    on_remeshing=None,
+    boundary_reference=None,
+    boundary_collapse=True
 ):
     """
     Construct the optimal bounded metric and adapt the mesh.
@@ -2129,6 +2253,8 @@ def mesh_adaptation(
     # --------------------------------------------------------
 
     history_options = {}
+    if boundary_reference is not None:
+        history_options.update(boundary_reference=boundary_reference, boundary_collapse=boundary_collapse)
     if history_path is not None:
         from remeshing_history import RemeshingHistory
 
@@ -2254,13 +2380,21 @@ def main():
 
     parser.add_argument('--history', dest='history_path', type=Path,
                         help='Append pass diagnostics to this CSV file.')
+    parser.add_argument('--baseline-mesh', type=Path,
+                        help='Original polygonal SU2 mesh for adaptive boundaries across calls.')
     args = parser.parse_args()
 
     try:
 
-        mesh_adaptation(
-            **vars(args)
-        )
+        options = vars(args)
+        baseline = options.pop('baseline_mesh')
+        if baseline is not None:
+            from boundary_reference import BoundaryReference
+            from extract_solution import read_su2_mesh
+
+            points, _, edges, tags = read_su2_mesh(baseline)
+            options['boundary_reference'] = BoundaryReference(points, edges, tags)
+        mesh_adaptation(**options)
 
     except (
         ValueError,

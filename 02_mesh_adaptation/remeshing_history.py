@@ -111,8 +111,10 @@ class RemeshingHistory:
         n = len(v)
         self.computational_seconds += elapsed
         metadata = {**self.context, "pass": pass_number}
+        if mesh.boundary_reference is not None:
+            self.start(mesh)
         row = dict(metadata, status=status, actual_nodes=n, triangle_count=len(t),
-                   protected_node_count=len(mesh.protected),
+                   protected_node_count=int(np.count_nonzero(v.protected[v.ids()])),
                    boundary_node_count=len(self.boundary_nodes),
                    collapse_threshold=low, split_threshold=high, pass_seconds=elapsed,
                    remeshing_seconds=self.computational_seconds,
@@ -138,9 +140,12 @@ class RemeshingHistory:
         for name, mask in groups.items():
             row.update(prefixed(name, edge_statistics(lengths[mask], low, high)))
         row.update(prefixed("edge_length", distribution(lengths, (1, 5, 25, 75, 95, 99))))
-        row["frozen_boundary_violations"] = row["boundary_short_count"] + row["boundary_long_count"]
         boundary_lengths = e.length[self.boundary_ids]
-        row["frozen_length_sha256"] = sha256(boundary_lengths.astype("<f8", copy=False).tobytes()).hexdigest()
+        row["frozen_boundary_violations"] = 0
+        row["frozen_length_sha256"] = None
+        if mesh.boundary_reference is None:
+            row["frozen_boundary_violations"] = row["boundary_short_count"] + row["boundary_long_count"]
+            row["frozen_length_sha256"] = sha256(boundary_lengths.astype("<f8", copy=False).tobytes()).hexdigest()
         if pass_number == 0 and row["frozen_boundary_violations"]:
             print("Strict convergence is impossible for the current fixed metric because "
                   f"{row['frozen_boundary_violations']} frozen boundary edges violate "
