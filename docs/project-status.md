@@ -2,9 +2,15 @@
 
 Last updated: 2026-11-29.
 
+## Second refactoring, Mission 02
+
+The original polygonal boundary and its minimum segmentation are now retained across adaptive workflow cycles. Boundary refinement, adaptive boundary vertex removal and interior-to-boundary collapse were verified. Existing fixed-boundary behavior remains available. Practical convergence and stagnation are distinct from strict convergence, and the live system continues to use two tabs with three plots each.
+
+On the matched retained Mach input, the 20-pass adaptive comparison increased raw boundary conformity from 9.41% to 38.81%. The practical criterion stopped at pass 15 with a stagnation outcome and retained 462 unavoidable boundary violations and 477 unresolved violations. In `run_007`, three Euler solves completed on four MPI ranks over the baseline and two adapted meshes. All 606 permanent boundary vertices, both components and both markers were recovered, with zero measured relative area change. The second adaptation performed 11 boundary collapses after reimport. Both remeshes reported stagnation, and all three CFD solves reached the 600-iteration qualification limit. [Verification and performance](boundary-verification.md). [Geometry, criteria and configuration](boundary-adaptation.md).
+
 ## Second refactoring, Mission 01
 
-The local `refactor/mesh-adaptation-v2` branch adds per-pass and per-marker convergence diagnostics, an independent two-tab live monitor, and offline figure regeneration. The pre-existing MPI runner and case inputs are preserved on `refactor/high-performance-anisotropic-remesher` at `f3a5ae5`. Detailed figures are generated at workflow completion or on explicit request. Mesh adaptation decisions, boundary protection and stopping criteria remain the reference method. Mission 02 has not started.
+Mission 01 added per-pass and per-marker convergence diagnostics, an independent two-tab live monitor, and offline figure regeneration. Its completed code is preserved at `9a30685`. The pre-existing MPI runner and case inputs are preserved on `refactor/high-performance-anisotropic-remesher` at `f3a5ae5`. Detailed figures are generated at workflow completion or on explicit request.
 
 The 27 host tests pass. The full first 20-pass remesh from the unmodified Euler input produced the same ordered operation trace, metric arrays, SU2 mesh and termination status with and without the observer. The archived completed workflow `run_003` supplied the CFD replay. Real SU2 8.5.0 execution with four MPI ranks and live histories was exercised separately in `run_004`. The refinement used those saved data and the already-running calculation. The [verification report](monitoring-verification.md) records the run evidence, PNG/PDF exports and measured cost. [Monitoring guide](remeshing-monitoring.md).
 
