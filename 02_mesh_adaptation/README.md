@@ -59,7 +59,7 @@ The metric midpoint is obtained by inverting the integral on its affine piece. A
 
 ### Boundary policy
 
-All marked edges and their endpoints remain fixed with their original labels. The extractor populates `boundary_nodes` from all markers, and the remesher also protects additional vertices listed in legacy NPZ inputs. The new baseline has `airfoil` and `farfield` markers. Legacy names, including `outlet`, remain valid and receive the same protection as any other marker. The workflow's plotting step still requires an `airfoil` marker.
+The workflow keeps the original polygonal segments, vertices and marker assignments throughout adaptation. It permits subdividing and coarsening each segment above its baseline minimum, and permits eligible interior-to-boundary collapses towards an unchanged boundary endpoint. A standalone invocation opts in with `--baseline-mesh` using the same original mesh at every call. Standalone calls without a reference retain the fixed boundary policy. [Geometry, convergence and controls](../docs/boundary-adaptation.md).
 
 ### Verification and performance
 

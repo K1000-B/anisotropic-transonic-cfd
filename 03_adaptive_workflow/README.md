@@ -25,7 +25,7 @@ Enter the adaptation configuration path:
 >
 ```
 
-The mesh must be a readable `.su2` with 2D triangles and an `airfoil` boundary marker. After mesh validation, counts are printed. The `.cfg` is parsed and its solver printed before the adaptation `.cfg`/`.txt` is requested. Absolute/relative paths, `~`, spaces, quoted paths and terminal-escaped dragged paths are accepted without shell evaluation. Relative user paths refer to the launch directory; all outputs are located independently from the script's project root.
+The mesh must be a readable `.su2` with 2D triangles and marked polygonal boundaries. After mesh validation, counts are printed. The `.cfg` is parsed and its solver printed before the adaptation `.cfg`/`.txt` is requested. Absolute/relative paths, `~`, spaces, quoted paths and terminal-escaped dragged paths are accepted without shell evaluation. Relative user paths refer to the launch directory. The original baseline boundary remains the reference for each subiteration and is checked again after export. A marker named `airfoil` adds a near-field view; arbitrary markers are accepted.
 
 After input validation, the workflow prints its schedule and starts the baseline solve.
 
@@ -49,7 +49,7 @@ It returns the created run directory and propagates errors. Callers can load the
 
 ## Complete adaptation configuration
 
-Every key is required. This example specifies syntax and a proposed schedule; it is not a validated numerical recommendation. In particular, `EPSILON` and `REMESH_MAX_ITER` are provisional starting values.
+The example lists the required keys and illustrates schedule syntax. Optional boundary and practical convergence controls, with their defaults, are documented in the [boundary and convergence guide](../docs/boundary-adaptation.md).
 
 ```ini
 % ============================================================

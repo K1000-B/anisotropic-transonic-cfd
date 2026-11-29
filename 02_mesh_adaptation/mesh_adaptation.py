@@ -1736,6 +1736,8 @@ class MeshAdaptation:
             tracker = ConvergenceTracker(m, r, FINAL_QUALITY, convergence)
             r.tracker = tracker
         totals = dict(split_count=0, collapse_count=0, swap_count=0, relocation_count=0)
+        boundary_totals = dict(boundary_split_count=0, boundary_collapse_count=0,
+                               interior_to_boundary_count=0)
         status = 'iteration_limit'
         short, long, qmin, qmed, error = self.statistics()
         print(f'Initial: nodes={len(v)}, short={short}, long={long}, Qmedian={qmed:.4f}', flush=True)
@@ -1776,14 +1778,19 @@ class MeshAdaptation:
             eligible = eligible[np.argsort(-e.length[eligible], kind='stable')]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] > r.split_threshold:
+                    boundary_split = bool(e.frozen[edge])
                     vertex = r.split(edge)
                     if active_history is not None:
                         active_history.attempt("split", vertex is not None, r.rejection_reason)
+                        if boundary_split:
+                            active_history.attempt("boundary_split", vertex is not None, r.rejection_reason)
                     if tracker is not None and vertex is None:
                         tracker.reject(edge)
                     if vertex is not None:
                         fresh.add(vertex)
                         n_split += 1
+                        if boundary_split:
+                            boundary_totals["boundary_split_count"] += 1
 
             ids = e.ids()
             # An edge ID can be reused during any topology phase. Snapshot
@@ -1801,10 +1808,15 @@ class MeshAdaptation:
             eligible = eligible[np.argsort(e.length[eligible], kind='stable')]
             for edge, generation in zip(eligible.tolist(), e.generation[eligible].tolist()):
                 if e.active[edge] and e.generation[edge] == generation and e.length[edge] < r.collapse_threshold:
+                    kind = r.collapse_kind(edge) if r.boundary_collapse else "collapse"
                     accepted = r.collapse(edge, fresh)
                     n_collapse += accepted
                     if active_history is not None:
                         active_history.attempt("collapse", accepted, r.rejection_reason)
+                        if kind != "collapse":
+                            active_history.attempt(kind, accepted, r.rejection_reason)
+                    if kind != "collapse":
+                        boundary_totals[kind + "_count"] += accepted
                     if tracker is not None and not accepted:
                         tracker.reject(edge)
 
@@ -1884,6 +1896,7 @@ class MeshAdaptation:
             )
             if tracker is not None:
                 diagnostics.update(tracker.last)
+                diagnostics.update(boundary_totals)
         r.tracker = None
         r.displacements = None
         return points, triangles, edges, tags, status

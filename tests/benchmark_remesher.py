@@ -59,11 +59,15 @@ def main():
     parser.add_argument('--trace', action='store_true', help='Hash ordered remesher decisions.')
     parser.add_argument('--case-controls', type=Path,
                         help='Use first-cycle controls from an existing adaptation configuration.')
+    parser.add_argument('--boundary-mode', choices=('fixed', 'split', 'refine', 'practical'), default='fixed')
+    parser.add_argument('--baseline-mesh', type=Path, help='Permanent baseline for boundary adaptation.')
     parser.add_argument('--distributions', action='store_true',
                         help='Save source tensors and independently evaluate final distributions')
     args = parser.parse_args()
     if args.live_monitor and not args.history:
         parser.error('--live-monitor requires --history.')
+    if args.boundary_mode != 'fixed' and args.baseline_mesh is None:
+        parser.error('Adaptive boundary modes require --baseline-mesh.')
     args.workdir.mkdir(parents=True, exist_ok=False)
     spec = importlib.util.spec_from_file_location('benchmark_implementation', args.module)
     module = importlib.util.module_from_spec(spec)
@@ -149,6 +153,16 @@ def main():
     diagnostics = {}
     profiler = cProfile.Profile()
     history = {'history_path': args.workdir / 'remeshing_history.csv'} if args.history else {}
+    boundary = {}
+    if args.boundary_mode != 'fixed':
+        from boundary_reference import BoundaryReference
+        from extract_solution import read_su2_mesh
+        from remeshing_convergence import ConvergenceSettings
+
+        points, _, edges, tags = read_su2_mesh(args.baseline_mesh)
+        boundary = dict(boundary_reference=BoundaryReference(points, edges, tags),
+                        boundary_collapse=args.boundary_mode != 'split',
+                        convergence=ConvergenceSettings() if args.boundary_mode == 'practical' else None)
     monitor = None
     monitor_log = None
     if args.live_monitor:
@@ -156,13 +170,16 @@ def main():
         monitor = subprocess.Popen([sys.executable, '-B', str(args.monitor_script),
                                     str(args.workdir)], stdout=monitor_log, stderr=subprocess.STDOUT,
                                    start_new_session=True)
+    # Reading project controls may prepend the current sources to sys.path.
+    # Keep the selected revision's companion modules first during measurement.
+    sys.path.insert(0, str(args.module.absolute().parent))
     start = perf_counter()
     if args.profile:
         profiler.enable()
     try:
         status = module.mesh_adaptation(
             input_path, target, epsilon, p, h_min, h_max, aspect, low, high, passes,
-            args.workdir / 'mesh.su2', diagnostics=diagnostics, **history,
+            args.workdir / 'mesh.su2', diagnostics=diagnostics, **history, **boundary,
         )
     finally:
         elapsed = perf_counter() - start
@@ -184,7 +201,7 @@ def main():
                             'remeshing_distributions.json') if (args.workdir / path).exists())
     result = dict(seconds=elapsed, peak_rss_bytes=rss, initial_nodes=input_count,
                   input_sha256=input_hash, passes=passes, target_nodes=target,
-                  status=status, diagnostics=diagnostics, python=platform.python_version(),
+                  status=status, boundary_mode=args.boundary_mode, diagnostics=diagnostics, python=platform.python_version(),
                   numpy=np.__version__, machine=platform.machine(), profiled=args.profile,
                   diagnostic_bytes=diagnostic_bytes, monitor_peak_rss_bytes=child_rss,
                   monitor_exited_before_remesher=monitor_status is not None,

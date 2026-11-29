@@ -2,11 +2,14 @@
 
 from contextlib import redirect_stdout
 import io
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
 import numpy as np
 
 from test_remesher import ROOT
+from adaptive_workflow import read_adaptation_config
 from boundary_reference import BoundaryReference
 from mesh_adaptation import FINAL_QUALITY, Mesh, MeshAdaptation, MetricField, Remesher
 from remeshing_convergence import ConvergenceSettings, ConvergenceTracker, subdivision_feasible
@@ -80,3 +83,19 @@ class ConvergenceTests(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             result = MeshAdaptation(mesh, remesher).run(1, {}, convergence=ConvergenceSettings(window=3))
         self.assertEqual(result[-1], "iteration_limit")
+
+    def test_case_config_defaults_and_overrides(self):
+        config = next((ROOT / "04_euler_simulations").glob("*/adaptation.cfg"))
+        defaults = read_adaptation_config(config)
+        self.assertTrue(defaults["BOUNDARY_ADAPTATION"])
+        self.assertEqual(defaults["CONVERGENCE_SETTINGS"], ConvergenceSettings())
+        with TemporaryDirectory() as directory:
+            updated = Path(directory) / "adaptation.cfg"
+            text = config.read_text() + "\nREMESH_CONVERGENCE_WINDOW=3\nREMESH_MAX_VIOLATION=0.5\n"
+            updated.write_text(text)
+            options = read_adaptation_config(updated)
+            self.assertEqual(options["CONVERGENCE_SETTINGS"].window, 3)
+            self.assertEqual(options["CONVERGENCE_SETTINGS"].maximum_violation, .5)
+            updated.write_text(text + "REMESH_MAX_DISPLACEMENT_RMS=-1\n")
+            with self.assertRaisesRegex(ValueError, "positive"):
+                read_adaptation_config(updated)

@@ -272,15 +272,18 @@ def draw_remeshing(fig, data, directory):
     panels = (
         ("Vertices", (("actual_nodes", "Actual"), ("target_nodes", "Target"))),
         ("Conforming edge fraction", (("global_conformity", "All"), ("interior_conformity", "Interior"),
-                                       ("boundary_conformity", "Frozen boundary"))),
-        ("Metric length error", (("global_edge_rms", "Edge RMS"), ("global_violation_rms", "Violation RMS"))),
+                                       ("boundary_conformity", "Boundary"))),
+        ("Metric length error", (("global_edge_rms", "Edge RMS"), ("global_violation_rms", "Global violation RMS"),
+                                 ("constrained_violation_rms", "Constrained violation RMS"))),
         ("Metric mean ratio", (("metric_quality_min", "Minimum"), ("metric_quality_median", "Median"),
                                ("metric_quality_p05", "5th percentile"))),
         ("Accepted operations", (("split_accepted", "Split"), ("collapse_accepted", "Collapse"),
                                  ("swap_accepted", "Swap"), ("relocation_accepted", "Relocate"))),
         ("Topology activity", (("topology_activity", "Topology activity"),)),
         ("Metric displacement", (("displacement_rms", "RMS"), ("displacement_p95", "95th percentile"))),
-        ("Frozen boundary violations", (("frozen_boundary_violations", "Violating edges"),)),
+        ("Metric violations", (("frozen_boundary_violations", "Frozen boundary"),
+                               ("geometrically_unavoidable_violations", "Unavoidable"),
+                               ("unresolved_violations", "Unresolved"))),
         ("Elapsed time (s)", (("pass_seconds", "Pass"), ("remeshing_seconds", "Cumulative"))),
     )
     for index, (axis, (ylabel, series)) in enumerate(zip(fig.subplots(3, 3).flat, panels)):
@@ -302,7 +305,7 @@ def draw_distributions(fig, data, directory):
         ("Metric edge length", "length_bins", "edge_length"),
         ("Metric triangle mean ratio", "quality_bins", "metric_quality"),
         ("Physical triangle mean ratio", "quality_bins", "physical_quality"),
-        ("Frozen boundary metric edge length", "length_bins", "boundary"),
+        ("Boundary metric edge length", "length_bins", "boundary"),
     )
     for axis, (xlabel, bins, name) in zip(fig.subplots(2, 2).flat, panels):
         axis.set(xlabel=xlabel, ylabel="Count per bin")
@@ -328,7 +331,15 @@ def draw_rejections(fig, data, directory):
     rows = data.remeshing(directory)
     reasons = ("boundary", "topology", "geometry", "quality", "length", "support", "other")
     passes = [int(row["pass"]) for row in rows]
-    for axis, operation in zip(fig.subplots(2, 2).flat, ("split", "collapse", "swap", "relocation")):
+    operations = ("split", "collapse", "swap", "relocation")
+    if rows and "baseline_geometry_verified" in rows[-1]:
+        operations += ("boundary_split", "boundary_collapse", "interior_to_boundary")
+        axes = list(fig.subplots(3, 3).flat)
+        for axis in axes[len(operations):]:
+            axis.remove()
+    else:
+        axes = list(fig.subplots(2, 2).flat)
+    for axis, operation in zip(axes, operations):
         present = [(reason, [number(row.get(f"{operation}_rejected_{reason}")) for row in rows])
                    for reason in reasons]
         present = [(key, counts) for key, counts in present if any(count > 0 for count in counts)]
@@ -338,7 +349,8 @@ def draw_rejections(fig, data, directory):
             axis.legend(fontsize=8, loc="upper right", ncol=2)
         else:
             axis.text(.5, .5, "No recorded rejections", ha="center", transform=axis.transAxes)
-        axis.set(title=operation.capitalize(), xlabel="Remeshing pass", ylabel="Rejected attempts")
+        axis.set(title=operation.replace("_", " ").capitalize(),
+                 xlabel="Remeshing pass", ylabel="Rejected attempts")
         axis.grid(alpha=.2)
 
 
@@ -356,6 +368,9 @@ def workflow_records(data):
             **{key: fields.get(column) for key, column in columns.items()},
             "conformity": final.get("global_conformity"),
             "boundary_conformity": final.get("boundary_conformity"),
+            "constrained_conformity": final.get("constrained_conformity"),
+            "global_violation_rms": final.get("global_violation_rms"),
+            "constrained_violation_rms": final.get("constrained_violation_rms"),
             "passes": final.get("pass"),
             "remeshing_seconds": final.get("remeshing_seconds"),
         })
@@ -376,6 +391,11 @@ def cycle_records(records, completed_cycles):
             "energy": final["energy"], "lift": final["lift"], "drag": final["drag"],
             "moment_x": final["moment_x"], "moment_y": final["moment_y"], "moment_z": final["moment_z"],
             "conformity": final["conformity"], "boundary_conformity": final["boundary_conformity"],
+            "constrained_conformity": final["constrained_conformity"],
+            "global_violation_rms": final["global_violation_rms"],
+            "constrained_violation_rms": final["constrained_violation_rms"],
+            "geometrically_unavoidable_violations": final.get("geometrically_unavoidable_violations"),
+            "unresolved_violations": final.get("unresolved_violations"),
             "metric_quality_min": final["metric_quality_min"],
             "metric_quality_median": final["metric_quality_median"],
             "passes": sum(int(step["passes"]) for step in steps) if all(s["passes"] for s in steps) else None,
@@ -395,7 +415,7 @@ def draw_workflow(fig, records, *, x_key="cycle"):
                                     ("momentum_y", "Y momentum"), ("energy", "Energy"))),
         ("Aerodynamic coefficient", (("lift", "Lift"), ("drag", "Drag"), ("moment_x", "Moment X"),
                                      ("moment_y", "Moment Y"), ("moment_z", "Moment Z"))),
-        ("Conforming edge fraction", (("conformity", "All"), ("boundary_conformity", "Frozen boundary"))),
+        ("Conforming edge fraction", (("conformity", "All"), ("boundary_conformity", "Boundary"))),
         ("Metric mean ratio", (("metric_quality_min", "Minimum"), ("metric_quality_median", "Median"))),
         ("Remeshing passes", (("passes", "Passes"),)),
         ("Elapsed time (s)", (("cfd_runtime_seconds", "CFD"), ("remeshing_seconds", "Remeshing"))),
@@ -518,6 +538,8 @@ REMESH_STATUS = {
     "running": "Ongoing remeshing", "converged": "Strict convergence",
     "stationary": "Stationary", "iteration_limit": "Iteration limit",
     "invalid_mesh": "Invalid mesh",
+    "strict_convergence": "Strict convergence", "constrained_convergence": "Constrained convergence",
+    "stagnation": "Stagnation", "numerical_failure": "Numerical failure",
 }
 CFD_STATUS = {
     "pending": "Awaiting CFD", "running": "Solving", "checking outputs": "Checking outputs",
@@ -637,6 +659,7 @@ class LiveDashboard:
         self.curves = {}
         self.reference = None
         self.legend = None
+        self.constrained_legend = None
         for axis in self.axes:
             axis.grid(alpha=.20)
             axis.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
@@ -659,11 +682,12 @@ class LiveDashboard:
             last.set_ylabel("Metric violation RMS")
             for axis, key, label, color, linestyle in (
                 (first, "interior_conformity", "Interior", "#bf5c27", "-"),
-                (first, "boundary_conformity", "Frozen boundary", "#287861", "--"),
+                (first, "boundary_conformity", "Boundary", "#287861", "--"),
                 (middle, "metric_quality_min", "Minimum", "#2763a5", "-"),
                 (middle, "metric_quality_p05", "5th percentile", "#287861", "--"),
                 (middle, "metric_quality_median", "Median", "#bf5c27", "-."),
-                (last, "global_violation_rms", "Violation RMS", "#7a5596", "-"),
+                (last, "global_violation_rms", "Global", "#7a5596", "-"),
+                (last, "constrained_violation_rms", "Constrained", "#157c80", "--"),
             ):
                 self.curves[key], = axis.plot([], [], label=label, color=color, linestyle=linestyle,
                                               linewidth=1.6)
@@ -701,6 +725,14 @@ class LiveDashboard:
                 axis.relim(visible_only=True)
                 axis.autoscale_view()
         else:
+            constrained = any(math.isfinite(value)
+                              for value in self.curves["constrained_violation_rms"].get_ydata())
+            if constrained != self.constrained_legend:
+                handles = [self.curves["global_violation_rms"]]
+                if constrained:
+                    handles.append(self.curves["constrained_violation_rms"])
+                self.axes[2].legend(handles=handles, loc="upper right", fontsize=9)
+                self.constrained_legend = constrained
             if math.isfinite(threshold) and self.legend_keys is None:
                 self.axes[1].legend(loc="lower left", bbox_to_anchor=(0, 1.015), fontsize=9, ncol=2)
                 self.legend_keys = True
@@ -802,10 +834,23 @@ class LiveDashboard:
         else:
             limit = state.get("max_passes") or last_pass.get("max_passes") or self.schedule.get("passes")
             status = state.get("remeshing_status") or last_pass.get("status")
-            if status == "running" and last_pass.get("status") in ("stationary", "iteration_limit", "converged"):
+            if status == "running" and last_pass.get("status") in (
+                    "stationary", "iteration_limit", "converged", "strict_convergence",
+                    "constrained_convergence", "stagnation"):
                 status = last_pass["status"]
             if run_status in ("interrupted", "producer exited") and status in ("running", "initial"):
                 status = run_status
+            adaptive = "baseline_geometry_verified" in last_pass
+            boundary_counts = (
+                f"Boundary vertices  {display_number(last_pass.get('permanent_boundary_vertices'), ',.0f')} fixed"
+                f" / {display_number(last_pass.get('adaptive_boundary_vertices'), ',.0f')} adaptive"
+            ) if adaptive else f"Node budget  {display_number(last_pass.get('relative_node_budget_error'), '+.2%')}    " \
+                f"Activity  {display_number(last_pass.get('topology_activity'), '.3f')}"
+            violations = (
+                f"Violations  {display_number(last_pass.get('geometrically_unavoidable_violations'), ',.0f')} unavoidable"
+                f" / {display_number(last_pass.get('unresolved_violations'), ',.0f')} unresolved"
+            ) if adaptive else f"Latest pass  {display_number(last_pass.get('pass_seconds'), '.2f')} s    " \
+                f"Frozen violations  {display_number(last_pass.get('frozen_boundary_violations'), ',.0f')}"
             values = (
                 f"Pass  {last_pass.get('pass', '—')} / {display_number(limit, '.0f')}  ·  "
                 f"{REMESH_STATUS.get(status, str(status or 'Awaiting remeshing').capitalize())}",
@@ -813,17 +858,21 @@ class LiveDashboard:
                 f"Boundary  {display_number(last_pass.get('boundary_conformity'), '.1%')}",
                 f"Quality min  {display_number(last_pass.get('metric_quality_min'), '.3f')}    "
                 f"median  {display_number(last_pass.get('metric_quality_median'), '.3f')}",
-                f"Node budget  {display_number(last_pass.get('relative_node_budget_error'), '+.2%')}    "
-                f"Activity  {display_number(last_pass.get('topology_activity'), '.3f')}",
-                f"Latest pass  {display_number(last_pass.get('pass_seconds'), '.2f')} s    "
-                f"Frozen violations  {display_number(last_pass.get('frozen_boundary_violations'), ',.0f')}",
+                boundary_counts, violations,
+                f"Pass  {display_number(last_pass.get('pass_seconds'), '.2f')} s    "
+                f"Remesh  {display_number(last_pass.get('remeshing_seconds'), ',.1f')} s" if adaptive else
                 f"Current remesh  {display_number(last_pass.get('remeshing_seconds'), ',.1f')} s",
             )
             frozen = number(last_pass.get("frozen_boundary_violations"))
             warning = f"Strict convergence impossible · {int(frozen):,} frozen edges violate the length thresholds." \
                 if frozen > 0 else ""
+            infeasible = number(last_pass.get("infeasible_baseline_segments"))
+            if infeasible > 0:
+                warning = f"Strict convergence infeasible · {int(infeasible):,} baseline segments have no valid subdivision."
             if status == "invalid_mesh":
                 warning = "Invalid mesh · An existing mesh validity check failed."
+            elif status == "numerical_failure":
+                warning = "Numerical failure · Review the run failure report."
             self.warning.set_text(warning)
             threshold = number(last_pass.get("quality_threshold"))
             signature = (directory, len(remesh_rows), str(threshold))

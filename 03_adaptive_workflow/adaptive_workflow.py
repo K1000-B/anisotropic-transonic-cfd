@@ -5,6 +5,7 @@ Docker execution. Importing this module never starts a solver or prompts.
 """
 
 import argparse
+from dataclasses import asdict
 import csv
 import hashlib
 import json
@@ -36,7 +37,9 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(PROJECT_ROOT / "02_mes
 from extract_solution import (
     extract_solution, match_scalar_field, read_restart_field, read_su2_mesh,
 )
+from boundary_reference import BoundaryReference
 from mesh_adaptation import MeshValidationError, bounded_metric, mesh_adaptation, triangle_geometry
+from remeshing_convergence import ConvergenceSettings
 from run_simulation import (
     CONTAINER_NAME, N_CORES, host_to_container_path, inspect_container, run_simulation,
 )
@@ -46,6 +49,16 @@ from workflow_progress import WorkflowProgress
 CYCLE_KEYS = ("SUBITER", "BUDGET", "FLOW_ITER", "HMINS", "P_NORMS", "ARMAXS")
 GLOBAL_KEYS = ("SENSOR", "CHORD", "HMAX", "EPSILON", "COLLAPSE_THRESHOLD",
                "SPLIT_THRESHOLD", "REMESH_MAX_ITER")
+BOOLEAN_KEYS = ("BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE")
+CONVERGENCE_KEYS = {
+    "REMESH_CONVERGENCE_WINDOW": "window",
+    "REMESH_MIN_CONFORMITY": "minimum_conformity",
+    "REMESH_MAX_VIOLATION_RMS": "maximum_rms",
+    "REMESH_MAX_VIOLATION": "maximum_violation",
+    "REMESH_MAX_TOPOLOGY_ACTIVITY": "maximum_activity",
+    "REMESH_MAX_DISPLACEMENT_RMS": "maximum_displacement",
+    "REMESH_MIN_RELATIVE_IMPROVEMENT": "minimum_relative_improvement",
+}
 HISTORY_FIELDS = (
     "solver case_name run_id global_step cycle subiteration sensor target_nodes "
     "actual_nodes actual_triangles target_complexity h_min h_max p epsilon "
@@ -57,6 +70,13 @@ HISTORY_FIELDS = (
     "metric_quality_median physical_quality_min physical_quality_median "
     "metric_edge_rms short_edge_count long_edge_count frozen_boundary_violations "
     "split_count collapse_count swap_count relocation_count "
+    "baseline_geometry_verified permanent_boundary_vertices adaptive_boundary_vertices "
+    "boundary_split_count boundary_collapse_count interior_to_boundary_count "
+    "infeasible_baseline_segments indeterminate_baseline_segments conforming_edges "
+    "geometrically_unavoidable_violations correctable_boundary_violations "
+    "algorithmically_blocked_violations unclassified_violations unresolved_violations "
+    "unavoidable_violation_rms unavoidable_violation_max constrained_edge_count "
+    "constrained_conformity constrained_violation_rms constrained_violation_max "
     "actual_flow_iterations cfd_convergence_status final_history_values"
 ).split()
 
@@ -144,12 +164,18 @@ def read_adaptation_config(config_path):
     """Parse the complete, case-owned adaptation controls into Python values."""
     _, raw = read_assignments(config_path)
     expected = set(CYCLE_KEYS + GLOBAL_KEYS)
-    missing, unknown = expected - raw.keys(), raw.keys() - expected
+    missing = expected - raw.keys()
+    unknown = raw.keys() - expected - set(BOOLEAN_KEYS) - CONVERGENCE_KEYS.keys()
     if missing or unknown:
         raise ValueError(f"Missing parameters: {sorted(missing)}; unknown: {sorted(unknown)}.")
-    parameters = {}
+    parameters = dict.fromkeys(BOOLEAN_KEYS, True)
     for key, value in raw.items():
         tokens = value_tokens(value)
+        if key in BOOLEAN_KEYS:
+            if value.upper() not in ("YES", "NO"):
+                raise ValueError(f"{key} must be YES or NO.")
+            parameters[key] = value.upper() == "YES"
+            continue
         if key == "SENSOR":
             if len(tokens) != 1:
                 raise ValueError("SENSOR must name exactly one scalar field.")
@@ -168,11 +194,14 @@ def read_adaptation_config(config_path):
                 raise ValueError(f"{key} must be a scalar.")
             parameters[key] = numbers[0]
     validate_adaptation_config(parameters)
+    parameters["CONVERGENCE_SETTINGS"] = ConvergenceSettings(**{
+        name: parameters[key] for key, name in CONVERGENCE_KEYS.items() if key in parameters
+    })
     return parameters
 
 
 def validate_adaptation_config(parameters):
-    """Validate every numerical control without inventing default parameters."""
+    """Validate the required case-owned adaptation controls."""
     count = len(parameters["SUBITER"])
     if count == 0 or any(len(parameters[key]) != count for key in CYCLE_KEYS):
         raise ValueError("Cycle lists must have the same nonzero length.")
@@ -212,8 +241,6 @@ def validate_mesh(mesh_path):
     _, areas = triangle_geometry(data[0], data[1].copy())
     if not np.isfinite(areas.sum()) or areas.sum() <= 0:
         raise ValueError("Invalid physical mesh area.")
-    if not np.any(data[3] == "airfoil"):
-        raise ValueError("An airfoil boundary marker is required for fixed plot limits.")
     return data
 
 
@@ -565,10 +592,13 @@ def determine_plot_limits(mesh_data, chord):
     points, _, edges, tags = mesh_data
     minimum, maximum = points.min(axis=0), points.max(axis=0)
     padding = 0.02 * (maximum - minimum)
+    domain = (minimum - padding, maximum + padding)
+    if not np.any(tags == "airfoil"):
+        return (domain,)
     airfoil = points[np.unique(edges[tags == "airfoil"])]
     near_min, near_max = airfoil.min(axis=0), airfoil.max(axis=0)
     return (
-        (minimum - padding, maximum + padding),
+        domain,
         (near_min - np.array([0.25, 0.5]) * chord,
          near_max + np.array([1.0, 0.5]) * chord),
     )
@@ -583,11 +613,12 @@ def plot_mesh(mesh_path, output_path, *, limits, solver, case_name, cycle,
     from matplotlib.collections import LineCollection
 
     points, triangles, edges, tags = read_su2_mesh(mesh_path)
-    figure, axes = plt.subplots(1, 2, figsize=(15, 6), layout="constrained")
+    figure, axes = plt.subplots(1, len(limits), squeeze=False,
+                                figsize=(15 if len(limits) == 2 else 9, 6), layout="constrained")
     try:
         colours = {"airfoil": "#b94732", "farfield": "#31788e", "outlet": "#7a5598"}
         for axis, title, (minimum, maximum) in zip(
-                axes, ("Complete computational domain", "Airfoil and near wake"), limits):
+                axes[0], ("Complete computational domain", "Airfoil and near wake"), limits):
             # triplot uses the supplied SU2 triangles, never a new triangulation.
             axis.triplot(points[:, 0], points[:, 1], triangles,
                          color="#536677", linewidth=0.18, rasterized=True)
@@ -648,12 +679,13 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def write_manifest(run_directory, inputs, dependencies, container_info):
+def write_manifest(run_directory, inputs, dependencies, container_info, parameters):
     """Retain provenance; observed image identity is not a solver build proof."""
     sources = [Path(__file__).with_name(name) for name in
                ("adaptive_workflow.py", "workflow_progress.py", "workflow_monitor.py")]
     sources += [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
-                ("extract_solution.py", "mesh_adaptation.py", "remeshing_history.py", "run_simulation.py")]
+                ("extract_solution.py", "mesh_adaptation.py", "boundary_reference.py",
+                 "remeshing_convergence.py", "remeshing_history.py", "run_simulation.py")]
     manifest = {
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "python_version": sys.version, "numpy_version": np.__version__,
@@ -665,6 +697,9 @@ def write_manifest(run_directory, inputs, dependencies, container_info):
         "source_sha256": {path.relative_to(PROJECT_ROOT).as_posix(): sha256_file(path) for path in sources},
         "launch_policy": "Synchronous SU2_CFD through run_simulation.py; no solution transfer",
         "mpi_processes": N_CORES,
+        "boundary_adaptation": parameters["BOUNDARY_ADAPTATION"],
+        "practical_convergence": parameters["BOUNDARY_ADAPTATION"] and parameters["REMESH_PRACTICAL_CONVERGENCE"],
+        "convergence_settings": asdict(parameters["CONVERGENCE_SETTINGS"]),
         "evidence_status": "execution_record_only; numerical_and_physical_validation_not_established",
     }
     for key, arguments in (("git_commit", ["rev-parse", "HEAD"]),
@@ -714,6 +749,11 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
     solver = detect_cfd_solver(config_path)
     adaptation_path = resolve_input_file(adaptation_config_path, {".cfg", ".txt"})
     parameters = read_adaptation_config(adaptation_path)
+    boundary_reference = BoundaryReference(mesh_data[0], mesh_data[2], mesh_data[3]) \
+        if parameters["BOUNDARY_ADAPTATION"] else None
+    convergence = parameters["CONVERGENCE_SETTINGS"] if parameters["REMESH_PRACTICAL_CONVERGENCE"] else None
+    if boundary_reference is None:
+        convergence = None
     dependencies = resolve_dependencies(config_path)
 
     # Read-only Docker preflight is delegated to the runner's existing helpers.
@@ -748,7 +788,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
         dependency_paths = snapshot_dependencies(dependencies, run)
         retained_dependencies = {key: run / value for key, value in dependency_paths.items()}
         write_manifest(run, {"mesh": mesh_path, "reference_config": config_path,
-                             "adaptation_config": adaptation_path}, retained_dependencies, container_info)
+                             "adaptation_config": adaptation_path}, retained_dependencies, container_info,
+                       parameters)
         print_workflow_summary(mesh_path, config_path, adaptation_path, parameters, solver, case, run)
         reference = run / "reference_config.cfg"
         sensor = parameters["SENSOR"]
@@ -857,21 +898,27 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                     max_iterations=parameters["REMESH_MAX_ITER"], output_path=new_mesh,
                     diagnostics=diagnostics, history_path=cycle_directory / "remeshing_history.csv",
                     stage=solver, cycle=cycle, subiteration=subiteration, on_remeshing=mark_remeshing,
+                    boundary_reference=boundary_reference, convergence=convergence,
                 )
                 adaptation_time = time.perf_counter() - timer
                 total_remeshing_time += time.perf_counter() - remeshing_started
                 progress.update(phase="post-processing", remeshing_seconds=total_remeshing_time,
                                 remeshing_status=status)
-                if status not in ("converged", "stationary", "iteration_limit"):
+                if status not in ("converged", "stationary", "iteration_limit", "strict_convergence",
+                                  "constrained_convergence", "stagnation"):
                     raise ValueError(f"Unknown remeshing status: {status}")
                 try:
                     adapted_data = validate_mesh(new_mesh)
+                    if boundary_reference is not None:
+                        boundary_reference.match(adapted_data[0], adapted_data[2], adapted_data[3])
                 except ValueError as error:
                     raise MeshValidationError(str(error)) from error
                 nodes, triangles = len(adapted_data[0]), len(adapted_data[1])
                 del adapted_data
-                if status != "converged":
-                    print(f"Remeshing status: {status}; metric remeshing is not fully converged.", flush=True)
+                if status == "constrained_convergence":
+                    print("Remeshing satisfied the configured geometry-constrained tolerances.", flush=True)
+                elif status not in ("converged", "strict_convergence"):
+                    print(f"Remeshing ended with {status}.", flush=True)
                 print("[3/4] Generating mesh plot", flush=True)
                 timer = time.perf_counter()
                 plot_mesh(new_mesh, directory / "mesh.png", limits=limits, solver=solver,
@@ -945,6 +992,9 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
         failure = {"status": "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"}
         if isinstance(error, MeshValidationError):
             failure["remeshing_status"] = "invalid_mesh"
+        elif progress.state["phase"] in ("metric construction", "remeshing") \
+                and not isinstance(error, (KeyboardInterrupt, OSError)):
+            failure["remeshing_status"] = "numerical_failure"
         progress.update(**failure)
         print(message, file=sys.stderr, flush=True)
         try:

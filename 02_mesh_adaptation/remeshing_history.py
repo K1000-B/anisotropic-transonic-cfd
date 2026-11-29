@@ -11,6 +11,7 @@ import numpy as np
 
 
 OPERATIONS = ("split", "collapse", "swap", "relocation")
+BOUNDARY_OPERATIONS = ("boundary_split", "boundary_collapse", "interior_to_boundary")
 REASONS = ("boundary", "topology", "geometry", "quality", "length", "support", "other")
 
 
@@ -114,6 +115,7 @@ class RemeshingHistory:
         if mesh.boundary_reference is not None:
             self.start(mesh)
         row = dict(metadata, status=status, actual_nodes=n, triangle_count=len(t),
+                   termination_reason=status if status not in ("initial", "running") else None,
                    protected_node_count=int(np.count_nonzero(v.protected[v.ids()])),
                    boundary_node_count=len(self.boundary_nodes),
                    collapse_threshold=low, split_threshold=high, pass_seconds=elapsed,
@@ -133,6 +135,15 @@ class RemeshingHistory:
                                                 phase_start_eligible=self.eligible[operation],
                                                 **{f"rejected_{r}": self.rejections[operation, r]
                                                    for r in REASONS})))
+        if mesh.boundary_reference is not None:
+            for operation in BOUNDARY_OPERATIONS:
+                attempts = self.attempts[operation]
+                reasons = {f"rejected_{reason}": self.rejections[operation, reason] for reason in REASONS}
+                rejected = sum(reasons.values())
+                row.update(prefixed(operation, dict(attempted=attempts, rejected=rejected,
+                                                    accepted=attempts-rejected,
+                                                    acceptance_rate=(attempts-rejected)/attempts
+                                                    if attempts else None, **reasons)))
         groups = {"global": np.ones(len(lengths), dtype=bool), "interior": ~frozen,
                   "boundary": frozen, "interior_two_protected": ~frozen & (protected == 2),
                   "interior_one_protected": ~frozen & (protected == 1),
