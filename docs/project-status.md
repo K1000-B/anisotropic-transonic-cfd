@@ -1,6 +1,14 @@
 # Project status and decisions
 
-Last updated: 2026-11-30.
+Last updated: 2026-12-01.
+
+## OVH compute branch
+
+The active development case is `04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER`. Its three configuration files and initial triangular mesh record the supplied inputs. The earlier case is reproducible from Git history.
+
+The closed trailing-edge coefficient is a development input. A local headless Gmsh trial emitted degenerate cap warnings and produced no surface elements. The previous finite-thickness geometry regenerated the checked-in Euler mesh byte for byte and is the geometry selected for the compute branch. The standalone MATLAB hybrid RANS mesher and its parameter file are development sources. Its sample input and generated hybrid output are kept locally, and a complete RANS case for the triangular adaptive workflow remains unavailable.
+
+The deployment target is the `ovh-compute` branch. It uses Ubuntu host Python with NumPy, the existing writable Docker bind mount and the existing SU2/OpenMPI container. The Euler case sets eight MPI ranks in its workflow configuration and disables GUI and figure exports by default. Matplotlib is optional for headless figures. Gmsh is optional for mesh regeneration. Server permissions, image behavior and end-to-end execution require OVH verification.
 
 ## Final configuration refactoring
 
