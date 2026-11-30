@@ -12,7 +12,7 @@ Only NumPy and the Python standard library are required.
 """
 
 import argparse
-from math import cbrt, isfinite, sqrt
+from math import cbrt, isfinite, log, sqrt
 from pathlib import Path
 from time import perf_counter
 
@@ -1710,6 +1710,87 @@ class Remesher:
         return False
 
 
+def _relocate_boundary(r, i, marked_neighbors):
+    """Equilibrate the two marked edges without changing the polygon or fan."""
+    m, field = r.mesh, r.field
+    if m.boundary_reference is None or i in m.permanent_boundary:
+        return r._reject("boundary")
+    if len(marked_neighbors) != 2:
+        return r._reject("topology")
+    v, t, baseline = m.vertices, m.triangles, m.boundary_reference
+    left, right = marked_neighbors
+    marked_keys = edge_key(left, i), edge_key(i, right)
+    segment = m.boundary_segments.get(marked_keys[0])
+    if segment is None or segment != m.boundary_segments.get(marked_keys[1]):
+        return r._reject("boundary")
+    a, b, _ = baseline.segments[segment]
+    old_point = v.xy[i].tolist()
+    old_t = baseline.parameter(segment, old_point)
+    neighbor_t = [baseline.parameter(segment, v.xy[j]) for j in (left, right)]
+    if old_t is None or any(value is None for value in neighbor_t):
+        return r._reject("geometry")
+    low_t, high_t = sorted(neighbor_t)
+    try:
+        target_t = baseline.parameter(segment, field.midpoint(v.xy[left], v.xy[right]))
+    except ValueError:
+        return r._reject("support")
+    if target_t is None or not low_t + WALK_TOL < target_t < high_t - WALK_TOL:
+        return r._reject("geometry")
+    if abs(target_t-old_t) <= WALK_TOL:
+        return r._reject("length")
+
+    low, high = log(r.collapse_threshold), log(r.split_threshold)
+
+    def imbalance_and_violations(lengths):
+        first, second = map(log, lengths)
+        return abs(first-second), tuple(max(low-length, length-high, 0.)
+                                        for length in (first, second))
+
+    old_balance, old_defects = imbalance_and_violations(
+        [m.length(m.edge_ids[key]) for key in marked_keys])
+    keys = [edge_key(i, j) for j in sorted(m.neighbors(i))]
+    owners = sorted(m.vertex_triangles[i])
+    connectivity = t.nodes[owners].tolist()
+    stencil = r._geometry_stencil(connectivity, (i,))
+    reference = r._reference(owners, guard=True)
+    old_metric = v.metric[i].tolist()
+    for k in range(6):
+        parameter = old_t + 0.5**k * (target_t-old_t)
+        point = tuple(x+parameter*(y-x) for x, y in zip(a, b))
+        actual_t = baseline.parameter(segment, point)
+        if actual_t is None or not low_t + WALK_TOL < actual_t < high_t - WALK_TOL:
+            r._reject("geometry")
+            continue
+        try:
+            packed, triangle = field.sample(point, int(v.hint[i]))
+        except ValueError:
+            r._reject("support")
+            continue
+        changes = {i: (point, packed, triangle, -1)}
+        properties = r._candidate_geometry(connectivity, stencil, changes, reference, True)
+        if properties is None:
+            continue
+        integrals = r._candidate_integrals(keys, changes, reference[2], {})
+        if integrals is None:
+            continue
+        balance, defects = imbalance_and_violations([integrals[key][0] for key in marked_keys])
+        if (balance + WALK_TOL >= old_balance or max(defects) > max(old_defects) + WALK_TOL
+                or defects.count(0.) < old_defects.count(0.)):
+            r._reject("length")
+            continue
+        m.set_vertex(i, changes[i])
+        t.area[owners], t.quality[owners] = properties
+        for key, integral in integrals.items():
+            m.save_integration(m.edge_ids[key], integral)
+        dx, dy = (new-old for new, old in zip(point, old_point))
+        displacement = sqrt(max(_quadratic(old_metric, dx, dy), 0.))
+        if r.displacements is not None and i not in r.fresh:
+            r.displacements.append(displacement)
+        conformity_gain = defects.count(0.) - old_defects.count(0.)
+        return displacement, conformity_gain, min(properties[1])-reference[0]
+    return None
+
+
 class MeshAdaptation:
     """One adaptation call and its externally visible convergence diagnostics."""
 
@@ -1727,7 +1808,7 @@ class MeshAdaptation:
                 float(np.sqrt(np.mean((lengths-1)**2))))
 
     def run(self, max_iterations, diagnostics, *, history=None, started=None, convergence=None,
-            interior_convergence=True):
+            interior_convergence=True, boundary_relocation=False):
         m, r = self.mesh, self.remesher
         e, v = m.edges, m.vertices
         tracker = None
@@ -1739,7 +1820,8 @@ class MeshAdaptation:
             r.tracker = tracker
         totals = dict(split_count=0, collapse_count=0, swap_count=0, relocation_count=0)
         boundary_totals = dict(boundary_split_count=0, boundary_collapse_count=0,
-                               interior_to_boundary_count=0)
+                               interior_to_boundary_count=0, boundary_relocation_count=0,
+                               boundary_relocation_seconds=0.)
         status = 'iteration_limit'
         short, long, qmin, qmed, error = self.statistics()
         print(f'Initial: nodes={len(v)}, short={short}, long={long}, Qmedian={qmed:.4f}', flush=True)
@@ -1859,6 +1941,32 @@ class MeshAdaptation:
                 if active_history is not None:
                     active_history.attempt("relocation", accepted, r.rejection_reason, population)
 
+            if boundary_relocation and m.boundary_reference is not None:
+                boundary_started = perf_counter()
+                marked_neighbors = {}
+                for a, b in m.boundary_segments:
+                    if a not in m.permanent_boundary:
+                        marked_neighbors.setdefault(a, []).append(b)
+                    if b not in m.permanent_boundary:
+                        marked_neighbors.setdefault(b, []).append(a)
+                for vertex in sorted(marked_neighbors):
+                    changes = _relocate_boundary(r, vertex, marked_neighbors[vertex])
+                    accepted_boundary = changes is not None
+                    n_move += accepted_boundary
+                    boundary_totals["boundary_relocation_count"] += accepted_boundary
+                    if active_history is not None:
+                        active_history.eligible["relocation"] += 1
+                        active_history.blocked["relocation"] -= 1
+                        active_history.attempt("relocation", accepted_boundary, r.rejection_reason,
+                                               "boundary_influenced")
+                        active_history.attempt("boundary_relocation", accepted_boundary, r.rejection_reason)
+                        if accepted_boundary:
+                            active_history.boundary_relocation_changes.append(changes)
+                boundary_seconds = perf_counter()-boundary_started
+                boundary_totals["boundary_relocation_seconds"] += boundary_seconds
+                if active_history is not None:
+                    active_history.boundary_relocation_seconds = boundary_seconds
+
             m.validate()
             short, long, qmin, qmed, error = self.statistics()
             totals['split_count'] += n_split
@@ -1934,7 +2042,8 @@ def adapt_mesh(
     boundary_reference=None,
     boundary_collapse=True,
     convergence=None,
-    interior_convergence=True
+    interior_convergence=True,
+    boundary_relocation=False
 ):
     """Perform the prescribed remeshing passes with fixed source metrics."""
     started = perf_counter() if history is not None else None
@@ -1949,10 +2058,10 @@ def adapt_mesh(
     remesher = Remesher(mesh, field, collapse_threshold, split_threshold,
                         boundary_collapse=boundary_collapse)
     adaptation = MeshAdaptation(mesh, remesher)
-    if history is None and convergence is None:
+    if history is None and convergence is None and not boundary_relocation:
         return adaptation.run(max_iterations, diagnostics)
     return adaptation.run(max_iterations, diagnostics, history=history, started=started, convergence=convergence,
-                          interior_convergence=interior_convergence)
+                          interior_convergence=interior_convergence, boundary_relocation=boundary_relocation)
 
 
 # ============================================================
@@ -2071,7 +2180,8 @@ def mesh_adaptation(
     boundary_reference=None,
     boundary_collapse=True,
     convergence=None,
-    interior_convergence=True
+    interior_convergence=True,
+    boundary_relocation=False
 ):
     """
     Construct the optimal bounded metric and adapt the mesh.
@@ -2319,7 +2429,8 @@ def mesh_adaptation(
     history_options = {}
     if boundary_reference is not None:
         history_options.update(boundary_reference=boundary_reference, boundary_collapse=boundary_collapse,
-                               convergence=convergence, interior_convergence=interior_convergence)
+                               convergence=convergence, interior_convergence=interior_convergence,
+                               boundary_relocation=boundary_relocation)
     if history_path is not None:
         from remeshing_history import RemeshingHistory
 

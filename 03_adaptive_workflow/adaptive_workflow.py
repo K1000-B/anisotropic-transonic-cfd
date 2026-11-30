@@ -52,7 +52,7 @@ CYCLE_KEYS = ("SUBITER", "BUDGET", "FLOW_ITER", "HMINS", "P_NORMS", "ARMAXS")
 GLOBAL_KEYS = ("SENSOR", "CHORD", "HMAX", "EPSILON", "COLLAPSE_THRESHOLD",
                "SPLIT_THRESHOLD", "REMESH_MAX_ITER")
 BOOLEAN_KEYS = ("BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE",
-                "REMESH_INTERIOR_CONVERGENCE", "WARM_RESTART")
+                "REMESH_INTERIOR_CONVERGENCE", "WARM_RESTART", "BOUNDARY_RELOCATION")
 CONVERGENCE_KEYS = {
     "REMESH_CONVERGENCE_WINDOW": "window",
     "REMESH_MIN_CONFORMITY": "minimum_conformity",
@@ -75,6 +75,7 @@ HISTORY_FIELDS = (
     "split_count collapse_count swap_count relocation_count "
     "baseline_geometry_verified permanent_boundary_vertices adaptive_boundary_vertices "
     "boundary_split_count boundary_collapse_count interior_to_boundary_count "
+    "boundary_relocation_count boundary_relocation_seconds "
     "infeasible_baseline_segments indeterminate_baseline_segments conforming_edges "
     "geometrically_unavoidable_violations correctable_boundary_violations "
     "algorithmically_blocked_violations unclassified_violations unresolved_violations "
@@ -710,13 +711,14 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def write_manifest(run_directory, inputs, dependencies, container_info, parameters):
+def write_manifest(run_directory, inputs, dependencies, container_info, parameters, *, warm_restart):
     """Retain provenance; observed image identity is not a solver build proof."""
     sources = [Path(__file__).with_name(name) for name in
                ("adaptive_workflow.py", "workflow_progress.py", "workflow_monitor.py")]
     sources += [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
                 ("extract_solution.py", "mesh_adaptation.py", "boundary_reference.py",
-                 "remeshing_convergence.py", "remeshing_populations.py", "remeshing_history.py", "run_simulation.py")]
+                 "remeshing_convergence.py", "remeshing_populations.py", "remeshing_history.py",
+                 "run_simulation.py", "transfer_euler_state.py")]
     manifest = {
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "python_version": sys.version, "numpy_version": np.__version__,
@@ -726,11 +728,14 @@ def write_manifest(run_directory, inputs, dependencies, container_info, paramete
         "input_sha256": {name: sha256_file(path) for name, path in inputs.items()},
         "dependency_sha256": {key: sha256_file(path) for key, path in dependencies.items()},
         "source_sha256": {path.relative_to(PROJECT_ROOT).as_posix(): sha256_file(path) for path in sources},
-        "launch_policy": "Synchronous SU2_CFD through run_simulation.py; no solution transfer",
+        "launch_policy": "Synchronous SU2_CFD through run_simulation.py",
         "mpi_processes": N_CORES,
+        "warm_restart": warm_restart,
         "boundary_adaptation": parameters["BOUNDARY_ADAPTATION"],
+        "boundary_relocation": parameters["BOUNDARY_ADAPTATION"] and parameters["BOUNDARY_RELOCATION"],
         "practical_convergence": parameters["BOUNDARY_ADAPTATION"] and parameters["REMESH_PRACTICAL_CONVERGENCE"],
-        "interior_convergence": all(parameters[key] for key in BOOLEAN_KEYS),
+        "interior_convergence": all(parameters[key] for key in (
+            "BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE", "REMESH_INTERIOR_CONVERGENCE")),
         "convergence_settings": asdict(parameters["CONVERGENCE_SETTINGS"]),
         "evidence_status": "execution_record_only; numerical_and_physical_validation_not_established",
     }
@@ -822,7 +827,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
         retained_dependencies = {key: run / value for key, value in dependency_paths.items()}
         write_manifest(run, {"mesh": mesh_path, "reference_config": config_path,
                              "adaptation_config": adaptation_path}, retained_dependencies, container_info,
-                       parameters)
+                       parameters, warm_restart=warm_gamma is not None)
         print_workflow_summary(mesh_path, config_path, adaptation_path, parameters, solver, case, run)
         reference = run / "reference_config.cfg"
         sensor = parameters["SENSOR"]
@@ -935,6 +940,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                     stage=solver, cycle=cycle, subiteration=subiteration, on_remeshing=mark_remeshing,
                     boundary_reference=boundary_reference, convergence=convergence,
                     interior_convergence=parameters["REMESH_INTERIOR_CONVERGENCE"],
+                    boundary_relocation=parameters["BOUNDARY_RELOCATION"],
                 )
                 adaptation_time = time.perf_counter() - timer
                 total_remeshing_time += time.perf_counter() - remeshing_started

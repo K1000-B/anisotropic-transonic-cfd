@@ -11,7 +11,7 @@ import numpy as np
 
 
 OPERATIONS = ("split", "collapse", "swap", "relocation")
-BOUNDARY_OPERATIONS = ("boundary_split", "boundary_collapse", "interior_to_boundary")
+BOUNDARY_OPERATIONS = ("boundary_split", "boundary_collapse", "interior_to_boundary", "boundary_relocation")
 REASONS = ("boundary", "topology", "geometry", "quality", "length", "support", "other")
 
 
@@ -89,6 +89,8 @@ class RemeshingHistory:
         self.blocked = Counter()
         self.eligible = Counter()
         self.displacements = []
+        self.boundary_relocation_changes = []
+        self.boundary_relocation_seconds = 0.
 
     def attempt(self, operation, accepted, reason, population=None):
         self.attempts[operation] += 1
@@ -150,6 +152,15 @@ class RemeshingHistory:
                                                     accepted=attempts-rejected,
                                                     acceptance_rate=(attempts-rejected)/attempts
                                                     if attempts else None, **reasons)))
+            changes = self.boundary_relocation_changes
+            row.update(
+                boundary_relocation_seconds=self.boundary_relocation_seconds,
+                boundary_relocation_displacement_rms=float(np.sqrt(np.mean([d*d for d, _, _ in changes])))
+                if changes else None,
+                boundary_relocation_conforming_edge_gain=sum(gain for _, gain, _ in changes),
+                boundary_relocation_mean_cavity_quality_gain=float(np.mean([q for _, _, q in changes]))
+                if changes else None,
+            )
         groups = {"global": np.ones(len(lengths), dtype=bool), "interior": ~frozen,
                   "boundary": frozen, "interior_two_protected": ~frozen & (protected == 2),
                   "interior_one_protected": ~frozen & (protected == 1),

@@ -907,6 +907,9 @@ class LiveDashboard:
                     f"Interior assessed  {display_number(last_pass.get('pure_interior_quality_fraction'), '.1%')} triangles"
                     f" / {display_number(last_pass.get('pure_interior_edge_fraction'), '.1%')} edges",
                 )
+            if last_pass.get("boundary_relocation_attempted") not in (None, "", "0", 0):
+                values = (*values[:-1], f"{values[-1]}\nBoundary moves  "
+                          f"{last_pass['boundary_relocation_accepted']}/{last_pass['boundary_relocation_attempted']}")
             frozen = number(last_pass.get("frozen_boundary_violations"))
             warning = f"Strict convergence impossible · {int(frozen):,} frozen edges violate the length thresholds." \
                 if frozen > 0 else ""
