@@ -1,0 +1,3 @@
+# Host runtime for the headless workflow.
+# Install matplotlib separately to enable plots or the graphical monitor.
+numpy

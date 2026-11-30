@@ -834,8 +834,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, workflow_c
               if execution["SAVE_MESH_PLOTS"] else None)
 
     # Read-only Docker preflight is delegated to the runner's existing helpers.
-    # At future runtime this diagnoses Docker Desktop/mount access before CFD,
-    # extraction or remeshing; lifecycle changes remain inside run_simulation.
+    # Check the Docker bind mount before CFD, extraction or remeshing.
+    # Container lifecycle changes remain inside run_simulation.
     try:
         container_info = inspect_container(CONTAINER_NAME)
         category = PROJECT_ROOT / ("04_euler_simulations" if solver == "EULER"

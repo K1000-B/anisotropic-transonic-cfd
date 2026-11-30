@@ -1,8 +1,6 @@
 /*
  * Analytical NACA 0012 airfoil.
- * Closed trailing-edge coefficient under development.
- * The existing caps degenerate with this coefficient. Use the reviewed
- * SU2 baseline for simulations until the closed contour is repaired.
+ * Original finite trailing-edge thickness.
  *
  * Required parameters:
  *   Chord
@@ -31,7 +29,7 @@ For i In {0:GeometrySamples-1}
         - 0.1260*xi
         - 0.3516*xi^2
         + 0.2843*xi^3
-        - 0.1036*xi^4
+        - 0.1015*xi^4
     );
 
     // Upper surface
@@ -95,7 +93,7 @@ Spline(u) = {upper[]};
 l = newl;
 Spline(l) = {lower[]};
 
-// Existing finite-thickness caps, pending closed-contour revision
+// Close the finite-thickness trailing edge
 
 capU = newl;
 Line(capU) = {teU, te};

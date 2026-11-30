@@ -740,6 +740,7 @@ Only the Python standard library is required.
 
 import argparse
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -751,7 +752,7 @@ from pathlib import Path, PurePosixPath
 # 0. DOCKER AND MPI CONFIGURATION
 # ============================================================
 
-CONTAINER_NAME = "su2-docker"
+CONTAINER_NAME = os.environ.get("SU2_CONTAINER_NAME", "su2-Docker")
 
 SU2_EXECUTABLE = "SU2_CFD"
 
@@ -1368,6 +1369,9 @@ def run_simulation(
             temporary_config = Path(file.name)
 
             file.write(configuration)
+
+        # Enable group read access, including inherited Linux ACL entries.
+        temporary_config.chmod(0o640)
 
         container_config_path = host_to_container_path(
 
