@@ -190,7 +190,9 @@ class MonitorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as work:
             run = Path(work)
             status = run / "workflow_progress.json"
-            status.write_text(json.dumps(dict(directory=".", phase="CFD", status="completed")))
+            status.write_text(json.dumps(dict(directory=".", phase="CFD", status="completed",
+                                              initialization_strategy="warm restart",
+                                              transfer_seconds=1.25)))
             fig = Figure(figsize=(13.2, 7.6))
             FigureCanvasAgg(fig)
             live = LiveDashboard(fig, RunData(run))
@@ -198,6 +200,8 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual([button.label.get_text() for button in live.buttons], ["CFD", "Remeshing"])
             self.assertEqual(live.view, 0)
             self.assertEqual(len(live.axes), 3)
+            self.assertIn("Warm restart", live.indicators[-1].get_text())
+            self.assertIn("Transfer 1.25 s", live.indicators[-1].get_text())
             axes = live.axes
             live.refresh()
             self.assertIs(live.axes, axes)
@@ -230,7 +234,8 @@ class MonitorTests(unittest.TestCase):
                 pure_interior_quality_p05=.90, pure_interior_quality_median=.98,
                 global_violation_rms=.12, pure_interior_violation_rms=.002,
                 pure_interior_violation_max=.16, pure_interior_quality_fraction=.97,
-                pure_interior_edge_fraction=.96, unresolved_marked_boundary_violations=0)])
+                pure_interior_edge_fraction=.96, unresolved_marked_boundary_violations=0,
+                boundary_relocation_attempted=12, boundary_relocation_accepted=2)])
             fig = Figure(figsize=(13.2, 7.6))
             FigureCanvasAgg(fig)
             dashboard = LiveDashboard(fig, RunData(run))
@@ -239,6 +244,7 @@ class MonitorTests(unittest.TestCase):
             self.assertTrue(dashboard.pure_mode)
             self.assertIn("Boundary-adjacent metric defects may remain", dashboard.warning.get_text())
             self.assertIn("97.0%", dashboard.indicators[-1].get_text())
+            self.assertIn("Boundary moves  2/12", dashboard.indicators[-1].get_text())
             self.assertEqual(dashboard.curves["pure_interior_quality_min"].get_ydata(), [.47])
             self.assertEqual(dashboard.axes[1].get_ylim(), (0., 1.))
 

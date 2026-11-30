@@ -2,6 +2,14 @@
 
 Last updated: 2026-11-30.
 
+## Second refactoring, Mission 03
+
+The branch includes steady Euler warm-start transfer, optional relocation of adaptive marked vertices along their original segments and compact monitoring indicators. All 69 host tests pass. Mission 02 bis remains reproducible at `49c2085`. The disabled-feature regression matches its ordered numerical decisions, source metric and SU2 output bytes on the second retained cycle.
+
+With relocation enabled, the second retained cycle retains two of the eight formerly unresolved marked-edge defects and still stops by stagnation at pass 14. The first retained cycle and matched Mach input retain interior convergence at pass 10. The original polygonal geometry and marker components are preserved. The metric-variation investigation retained the bounded optimal metric unchanged. [Numerical verification and reproduction](mission-03-verification.md) · [Metric variation](metric-gradation-investigation.md)
+
+Both adapted-mesh host transfers had complete coverage and admissible states. The native same-mesh restart, matched cold/warm solver comparison and bounded multi-cycle warm workflow remain pending because automatic approval review rejected the SU2 launch under the earlier debugging restriction. The existing cold workflow archive was audited separately. [Transfer and SU2 contract](euler-warm-restart.md)
+
 ## Second refactoring, Mission 02 bis
 
 The branch adds connectivity-defined pure interior and boundary-influenced populations, per-pass diagnostics and the optional interior stopping criterion. Mission 02 remains reproducible at `a51f57d`. The numerical mesh operations and source metric routines retain their Mission 02 definitions. All 56 host tests pass, including fixed-policy trace and SU2-byte regressions and historical monitoring checks.

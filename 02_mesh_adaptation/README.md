@@ -61,6 +61,8 @@ The metric midpoint is obtained by inverting the integral on its affine piece. A
 
 The workflow keeps the original polygonal segments, vertices and marker assignments throughout adaptation. It permits subdividing and coarsening each segment above its baseline minimum, and permits eligible interior-to-boundary collapses towards an unchanged boundary endpoint. A standalone invocation opts in with `--baseline-mesh` using the same original mesh at every call. Standalone calls without a reference retain the fixed boundary policy. [Geometry, convergence and controls](../docs/boundary-adaptation.md).
 
+With `BOUNDARY_RELOCATION=YES`, the workflow also tests safeguarded metric-midpoint moves of adaptive marked vertices along their original segments. The elementary Python interface accepts the optional keyword `boundary_relocation=True` with a baseline reference. Permanent vertices retain their fixed coordinates.
+
 With practical convergence, the optional interior criterion assesses edges whose incident triangles have no marked boundary vertices. Global validity and zero unresolved marked edge violations are required. The earlier non-marked edge diagnostics remain available. [Interior status and CSV populations](../docs/interior-convergence.md).
 
 ### Verification and performance

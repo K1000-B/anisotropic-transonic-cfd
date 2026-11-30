@@ -1002,17 +1002,24 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                 progress.update(phase="CFD", actual_nodes=nodes, cfd_status="running",
                                 initialization_strategy=strategy.replace("_", " "))
                 timer = time.perf_counter()
-                run_simulation(new_mesh, local_config, log_path=directory / "su2.log")
-                cfd_time = time.perf_counter() - timer
-                progress.update(phase="post-processing", cfd_seconds=total_cfd_time + cfd_time,
-                                cfd_status="checking outputs")
-                new_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
-                    new_mesh, directory, sensor, parameters["FLOW_ITER"][c])
-                if transfer_path is not None:
-                    verify_restart_log(directory / "su2.log", restart)
-                    transfer["solver_validation"] = "outputs_verified"
-                    transfer["target_cfd_status"] = cfd_diagnostics["cfd_convergence_status"]
-                    transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
+                try:
+                    run_simulation(new_mesh, local_config, log_path=directory / "su2.log")
+                    cfd_time = time.perf_counter() - timer
+                    progress.update(phase="post-processing", cfd_seconds=total_cfd_time + cfd_time,
+                                    cfd_status="checking outputs")
+                    new_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
+                        new_mesh, directory, sensor, parameters["FLOW_ITER"][c])
+                    if transfer_path is not None:
+                        verify_restart_log(directory / "su2.log", restart)
+                        transfer["solver_validation"] = "outputs_verified"
+                        transfer["target_cfd_status"] = cfd_diagnostics["cfd_convergence_status"]
+                except Exception as error:
+                    if transfer_path is not None:
+                        transfer.update(solver_validation="failed", solver_error=str(error))
+                    raise
+                finally:
+                    if transfer_path is not None:
+                        transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
                 step_time = time.perf_counter() - step_started
 
                 # The NPZ describes the previous pair, while mesh.su2 and the

@@ -51,6 +51,8 @@ It returns the created run directory and propagates errors. Callers can load the
 
 The example lists the required keys and illustrates schedule syntax. Optional boundary and practical convergence controls, with their defaults, are documented in the [boundary and convergence guide](../docs/boundary-adaptation.md). `REMESH_INTERIOR_CONVERGENCE` defaults to `YES` when those two features are active and can be set to `NO` to recover the Mission 02 stopping policy. [Assessed populations and interior status](../docs/interior-convergence.md).
 
+`WARM_RESTART` and `BOUNDARY_RELOCATION` default to `YES` in the workflow. The first option transfers the previous Euler solution before adapted solves. The second applies only when `BOUNDARY_ADAPTATION=YES`. They are independent of the practical and interior convergence switches. Set both to `NO` to recover the Mission 02 bis execution policy. [Euler transfer contract](../docs/euler-warm-restart.md) · [Boundary relocation](../docs/boundary-adaptation.md)
+
 ```ini
 % ============================================================
 % AUTOMATIC ANISOTROPIC MESH ADAPTATION
@@ -126,7 +128,7 @@ A cycle holds its parameters constant for `SUBITER[c]` consecutive adaptations. 
 
 `SOLVER=EULER` routes to `04_euler_simulations`; `SOLVER=RANS` routes to `05_rans_simulations`. Omitted `SOLVER` defaults to explicitly written Euler in local solve configurations. Commented definitions are ignored; duplicate active assignments and other solvers are rejected. Only steady, fixed-mesh, single-zone direct cases using SU2 mesh input are supported. Unsteady, moving/deforming mesh, adjoint and multizone configurations require a later extension, without changing their physical interpretation silently.
 
-Every local configuration derives from the retained reference. Physical conditions, models, schemes, CFL, boundary conditions, reference quantities and convergence criteria remain unchanged. Execution/output changes set the selected solver, current mesh, maximum `ITER`, fresh initialisation (`RESTART_SOL=NO`, `RESTART_ITER=0`), ASCII restart settings and local output names. No old-mesh restart or solution transfer is used, including for the baseline.
+Every local configuration derives from the retained reference. Physical conditions, models, schemes, CFL, boundary conditions, reference quantities and convergence criteria remain unchanged. Execution/output changes set the selected solver, current mesh, maximum `ITER`, ASCII restart settings and local output names. The baseline always uses `RESTART_SOL=NO`. When Euler warm restart is enabled, the workflow generates `solution_flow.csv` on the target mesh and configures that input for each adapted solve.
 
 The workflow retains other output formats and adds `RESTART_ASCII` and `PARAVIEW`. If an explicit frequency list exists, it must contain one positive integer for each original format; new formats receive the current iteration limit. Required output groups include `COORDINATES`, `SOLUTION`, `PRIMITIVE`; `COMPACT` is removed and `WRT_RESTART_COMPACT=NO` is written. Existing useful volume/history groups are retained; disabling `NONE` entries are removed, and `ITER` plus every-iteration inner history output enable counting. Auxiliary output paths are assigned distinct local stems to avoid collisions. The intended final files are `restart_flow.csv`, `flow.vtu` and `history.csv`, plus the retained `config.cfg` and streamed `su2.log`.
 
@@ -138,7 +140,7 @@ Mach, Pressure and Temperature belong to `PRIMITIVE`, and Density to `SOLUTION` 
 
 Use the case's own mesh, reference CFD configuration and adaptation configuration. Different source directories and files outside the Docker bind mount are accepted. Relative external file options are resolved against the **original** CFD configuration directory before copying; dependencies receive safe local `inputs/input_NNN.ext` paths in case/run/solve snapshots. Original inputs are never moved or overwritten.
 
-Explicit scalar `FILENAME`/`_FILE` options are handled; restart inputs are unused because restart is disabled. File lists, nested `.cfg` dependencies and explicit runtime configuration reloads are rejected rather than silently changing paths/conditions. Implicit secondary files referenced inside data files or unconventional path-bearing options require review before use; arbitrary SU2 configurations are not claimed supported.
+Explicit scalar `FILENAME`/`_FILE` options are handled. Warm solves use the workflow-generated initial solution in their own directory. File lists, nested `.cfg` dependencies and explicit runtime configuration reloads are rejected rather than silently changing paths/conditions. Implicit secondary files referenced inside data files or unconventional path-bearing options require review before use; arbitrary SU2 configurations are not claimed supported.
 
 A configuration already under the correct solver category reuses its first-level case directory. Inputs inside an existing `results` directory are rejected. Otherwise the original configuration directory supplies a sanitized case name; directly at a category root, its filename stem is used. Any existing name is preserved and a new suffixed case is reserved. Such new cases receive `baseline.su2`, `config.cfg`, `adaptation.cfg`, the exact `reference_config.cfg` and dependencies. Existing cases are not overwritten when inputs come from separate locations; each run holds the actual selected input snapshot.
 
@@ -178,6 +180,8 @@ case_name/
 ```
 
 The NPZ in a subiteration describes its **input** mesh/solution; the sibling `mesh.su2`, restart and VTU describe its **newly solved** mesh. The manifest retains UTC creation time, original-input/dependency/source SHA-256 values, Git commit/status, host Python/NumPy versions and inspected container image identity. It records expected SU2 version, not an asserted runtime build qualification. Physical settings remain in configuration snapshots. Git-ignored results still need an explicit retention decision for a scientific study.
+
+Warm solves retain their initial `solution_flow.csv` separately from the final `restart_flow.csv`. The solve's `solution_transfer.json` records coverage, admissibility, integral changes, source CFD status and transfer timing. The workflow history records the initialization strategy and links the report.
 
 ## Visualization and history
 

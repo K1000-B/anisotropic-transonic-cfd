@@ -10,7 +10,7 @@ Quadrilateral or hybrid support in the adaptation algorithm is outside the main 
 
 ## Existing implementation and orchestration
 
-The scalar sensor is generic; Mach is the current configuration example, not a selected/validated scientific optimum. Extraction aligns nodal values using restart point IDs and, in the workflow, requires coordinate agreement with the current mesh. No missing physical quantity or transferred solution is reconstructed.
+The scalar sensor is generic. Mach is the current configuration example. Extraction aligns nodal values using restart point IDs and requires coordinate agreement with the current mesh. The optional steady Euler warm start transfers the four conservative components on the actual source triangulation, with a separate audit of physical admissibility and domain integrals. [Euler warm restart](euler-warm-restart.md)
 
 The existing differential reconstruction applies a P1 element-gradient solve and area-weighted nodal recovery, then differentiates and recovers the two gradient components again. It symmetrises the recovered Hessian. Its curvature tensor replaces Hessian eigenvalues by their absolute values bounded below by positive epsilon. Epsilon has scalar-Hessian units and is not a chord-relative length.
 
@@ -26,7 +26,7 @@ The second refactoring preserves every original baseline segment, endpoint and m
 
 The optional interior outcome applies the practical thresholds to triangles without a marked boundary vertex and to edges incident exclusively to those triangles. It additionally requires zero unresolved marked boundary violations and the existing global movement, topology activity and validity checks. Boundary-influenced defects remain in the global diagnostics and retain their earlier feasibility classifications. [Definition and verification](interior-convergence.md).
 
-All solves, including baseline and the final adapted mesh, use fresh reference-flow initialisation. Physical/numerical CFD choices are preserved from the user reference configuration. Solver-reported iterative convergence, remeshing convergence, cycle stabilization, spatial convergence and model validation remain distinct. No simulation or numerical test was executed in Mission 03.
+The baseline solve uses fresh reference-flow initialization. Adapted Euler solves support the previous state transferred to the new mesh. Physical and numerical CFD choices come from the user reference configuration. Solver-reported iterative convergence, remeshing convergence, cycle stabilization, spatial convergence and model validation require distinct evidence.
 
 ## Roadmap
 

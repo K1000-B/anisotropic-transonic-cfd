@@ -4,6 +4,7 @@ import argparse
 import csv
 import json
 from pathlib import Path
+import resource
 import shutil
 import sys
 from time import perf_counter
@@ -32,11 +33,22 @@ def main():
     parser.add_argument("source_restart", type=Path)
     parser.add_argument("target_mesh", type=Path)
     parser.add_argument("output", type=Path)
-    parser.add_argument("--iterations", type=int, required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--iterations", type=int)
+    mode.add_argument("--transfer-only", action="store_true",
+                      help="Validate and measure the host transfer without invoking SU2.")
     args = parser.parse_args()
     gamma = warm_restart_gamma(args.config)
-    dependencies = resolve_dependencies(args.config)
     args.output.mkdir(parents=True)
+    if args.transfer_only:
+        diagnostics = {}
+        transfer_euler_restart(args.source_mesh, args.source_restart, args.target_mesh,
+                               args.output / "solution_flow.csv", gamma, diagnostics)
+        diagnostics["peak_rss_bytes"] = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * (
+            1 if sys.platform == "darwin" else 1024)
+        (args.output / "transfer.json").write_text(json.dumps(diagnostics, indent=2) + "\n")
+        return
+    dependencies = resolve_dependencies(args.config)
     points = read_su2_mesh(args.target_mesh)[0]
     states, results = {}, {}
     for strategy in ("warm", "cold"):
