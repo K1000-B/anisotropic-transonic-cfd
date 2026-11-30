@@ -203,11 +203,11 @@ find "$run/monitoring" -type f
 
 Convergence speedup requires converged comparable histories and includes time spent transferring the solution.
 
-## Resumption checkpoint
+## Final host verification
 
-Tests A through D and the independent workflow audit are complete. Keep their results in place. The isolated native evidence is under `runs/mission-03-runtime/test-{a,b,c}/`. Test D is under the Euler case's `results/run_010/`; `runs/mission-03-runtime/workflow-audit.json` records the detailed cross-checks. No further SU2 execution is needed for the bounded qualification.
+Tests A through D and the independent workflow audit are complete. The isolated native evidence is under `runs/mission-03-runtime/test-{a,b,c}/`. Test D is under the Euler case's `results/run_010/`, and `runs/mission-03-runtime/workflow-audit.json` records the detailed cross-checks.
 
-The final host-suite rerun was deferred at the user's request. The preceding implementation suite passed 69 tests. From the repository root, verify the interpreter and run the suite before marking the final qualification complete:
+The final host run passed all 69 tests in 27.012 s with CPython 3.14.7 and Matplotlib's Agg backend. The log is retained at `runs/mission-03-runtime/final-host-tests.log`. The run used the following commands from the repository root.
 
 ```bash
 py=.PROJECT_CFDvenv/bin/python
@@ -216,4 +216,4 @@ MPLBACKEND=Agg MPLCONFIGDIR="$PWD/runs/mission-03-runtime/matplotlib" \
   "$py" -B -m unittest discover -s tests -v
 ```
 
-Record the actual test count here and in the project status, check the working tree and commit the final verification locally. Production convergence and physical validation remain separate questions.
+The second refactoring's bounded qualification is complete. Production convergence and physical validation remain separate questions.

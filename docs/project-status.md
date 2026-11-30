@@ -4,11 +4,11 @@ Last updated: 2026-11-30.
 
 ## Second refactoring, Mission 03
 
-The branch includes steady Euler warm-start transfer, optional relocation of adaptive marked vertices along their original segments and compact monitoring indicators. All 69 host tests pass. Mission 02 bis remains reproducible at `49c2085`. The disabled-feature regression matches its ordered numerical decisions, source metric and SU2 output bytes on the second retained cycle.
+The branch includes steady Euler warm-start transfer, optional relocation of adaptive marked vertices along their original segments and compact monitoring indicators. The final host rerun passed all 69 tests. Mission 02 bis remains reproducible at `49c2085`. The disabled-feature regression matches its ordered numerical decisions, source metric and SU2 output bytes on the second retained cycle.
 
 With relocation enabled, the second retained cycle retains two of the eight formerly unresolved marked-edge defects and still stops by stagnation at pass 14. The first retained cycle and matched Mach input retain interior convergence at pass 10. The original polygonal geometry and marker components are preserved. The metric-variation investigation retained the bounded optimal metric unchanged. [Numerical verification and reproduction](mission-03-verification.md) · [Metric variation](metric-gradation-investigation.md)
 
-The final native qualification completed tests A through D using SU2 8.5.0 on four MPI ranks. Same-mesh and adapted-mesh restart consumption were verified numerically. Both matched 600-iteration cases reached the limit. The two-cycle workflow in `run_010` completed with one cold and two warm solves. The independent audit confirmed the predecessor mesh and solution associations, admissibility, permanent boundary geometry and monitoring outputs. No runtime code correction was required. The final rerun of the host test suite is deferred at the user's request. [Runtime evidence and resumption checkpoint](mission-03-verification.md#resumption-checkpoint) · [Transfer and SU2 contract](euler-warm-restart.md)
+The second refactoring's bounded qualification is complete. Native tests A through D used SU2 8.5.0 on four MPI ranks and verified restart consumption on the original and adapted meshes. Both matched 600-iteration cases reached the limit. The two-cycle workflow in `run_010` completed with one cold and two warm solves. The independent audit confirmed the predecessor mesh and solution associations, admissibility, permanent boundary geometry and monitoring outputs. No runtime code correction was required. [Verification report and reproduction commands](mission-03-verification.md) · [Transfer and SU2 contract](euler-warm-restart.md)
 
 ## Second refactoring, Mission 02 bis
 
