@@ -164,7 +164,7 @@ Run the host-only transfer using the same qualification driver. Swap the last me
   "$kept/cycle_01/subiter_01/mesh.su2" "$work/host-transfer" --transfer-only
 ```
 
-The native qualification used the commands below in order. Choose a fresh value of `runtime` to repeat them. Each solver writes into its own directory under the existing bind mount. Tests A and B use one warm and one cold iteration, and test C uses 600 of each. The comparison retains full histories, state differences, timings and convergence statuses.
+The native qualification at the Mission 03 reference `b2d2eac` used the commands below in order. The test D command shows the historical workflow interface. See the [current four-path invocation](workflow-configuration.md#standard-launch) for new runs. Choose a fresh value of `runtime` to repeat the tests. Each solver writes into its own directory under the existing bind mount. Tests A and B use one warm and one cold iteration, and test C uses 600 of each. The comparison retains full histories, state differences, timings and convergence statuses.
 
 ```bash
 runtime=runs/mission-03-runtime

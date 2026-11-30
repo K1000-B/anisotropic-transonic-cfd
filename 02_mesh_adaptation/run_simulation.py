@@ -944,7 +944,9 @@ def execute_su2(
     container_config_path,
     container_working_directory,
     log_path=None,
-    n_cores=N_CORES
+    n_cores=N_CORES,
+    *,
+    stream_log=True
 ):
     """
     Execute SU2_CFD inside Docker using MPI parallelization.
@@ -965,6 +967,8 @@ def execute_su2(
 
     n_cores : int
         Number of MPI processes.
+    stream_log : bool
+        Echo the solver's retained output to the terminal.
     """
 
     if not isinstance(n_cores, int) or n_cores < 1:
@@ -1067,7 +1071,8 @@ def execute_su2(
 
         for line in process.stdout:
 
-            print(line, end="", flush=True)
+            if stream_log:
+                print(line, end="", flush=True)
 
             if log_file is not None:
 
@@ -1214,7 +1219,8 @@ def run_simulation(
     config_path,
     *,
     log_path=None,
-    n_cores=N_CORES
+    n_cores=N_CORES,
+    stream_log=True
 ):
     """
     Run a complete parallel SU2 simulation inside Docker.
@@ -1232,6 +1238,8 @@ def run_simulation(
 
     n_cores : int
         Number of MPI processes.
+    stream_log : bool
+        Echo the solver's retained output to the terminal.
 
     Notes
     -----
@@ -1406,7 +1414,9 @@ def run_simulation(
 
             log_path=log_path,
 
-            n_cores=n_cores
+            n_cores=n_cores,
+
+            stream_log=stream_log
 
         )
 

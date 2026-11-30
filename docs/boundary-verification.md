@@ -88,7 +88,7 @@ The independent reimport audit found positive triangle orientations, matching on
 
 A native monitor ran as a separate process during qualification. A replay client observing the live files selected the remeshing tab in cycle 2 with both residual series present and then automatically followed the CFD phase as new solver history arrived. The automatic exporter recorded success and generated 13 PDFs, their PNG counterparts, and the cycle CSV. The reported stagnation status, the 387 unavoidable violations and 520 unresolved violations at the end of cycle 2 remain visible in the live and retained histories.
 
-The qualification used a local adaptation calendar. Reproduce it from the repository root after verifying the interpreter:
+The original Mission 02 qualification used a local adaptation calendar and the historical three-path invocation below. Verify the interpreter before running. For new work, use the [standard three-file configuration](workflow-configuration.md#standard-launch).
 
 ```sh
 case_dir=04_euler_simulations/NACA0012_Harris_M0791_AOAm014

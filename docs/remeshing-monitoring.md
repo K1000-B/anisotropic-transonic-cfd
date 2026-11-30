@@ -8,11 +8,12 @@ Verify the interpreter as described in [the environment guide](environment.md). 
 
 ```sh
 case_dir=04_euler_simulations/NACA0012_Harris_M0791_AOAm014
-.PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py --monitor \
-  "$case_dir/baseline.su2" "$case_dir/config.cfg" "$case_dir/adaptation.cfg"
+.PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py \
+  "$case_dir/baseline.su2" "$case_dir/config.cfg" \
+  "$case_dir/adaptation.cfg" "$case_dir/workflow.cfg"
 ```
 
-Use `--no-monitor` or omit the flag for a workflow without a live window. Both modes retain histories and trigger convergence figure export. The GUI runs in a separate process and uses an interactive Matplotlib backend; its launch, exit and refresh are independent of solver and remesher advancement. Enable it for a run that is already in progress, or open a retained run:
+Set `MONITOR = YES` in `workflow.cfg` to open a live window. `MONITOR_REFRESH_INTERVAL` and `MONITOR_FOLLOW_PHASE` set the initial refresh and phase-tracking behavior. The GUI uses an interactive Matplotlib backend and runs independently of the solver and remesher. The run always retains CFD and completed-step histories. Open the standalone monitor on a run in progress or on a retained run with:
 
 ```sh
 run_dir="$case_dir/results/run_NNN"
@@ -38,7 +39,7 @@ Detailed figures and the workflow summary are available offline. The detailed se
 | `monitoring/workflow/` | PDFs and PNGs for baseline CFD, completed solves and cycles, with a `cycle_summary.csv` |
 | `monitoring.log` | Monitor and export process output, including errors |
 
-The workflow requests all detailed figures asynchronously at workflow completion. Manual export can request a single cycle earlier, or regenerate reports for validated solves from an interrupted run. The exporter may still be rendering after the solver command returns. Look for the success message in `monitoring.log`. The live reader skips incomplete CSV lines until their terminating newline arrives. Empty measurements remain blank or are shown as unavailable. Main CSV and marker CSV are flushed independently; a crash during a write can leave the companion files one pass apart.
+The workflow requests figures asynchronously at completion when `EXPORT_FIGURES = YES`. Set `EXPORT_DETAILED_FIGURES = NO` for only the baseline and workflow summary. `FIGURE_FORMATS` selects PNG, PDF or both. `SAVE_REMESHING_HISTORY` and `SAVE_DISTRIBUTIONS` control detailed pass CSVs and histogram snapshots. Manual export can request a single cycle earlier or regenerate reports from an interrupted run. Look for the success message in `monitoring.log` after the exporter finishes. The live reader skips incomplete CSV lines. Main and marker CSVs are flushed independently. [Configuration reference](workflow-configuration.md)
 
 A standalone remesh can opt in with `--history <output-directory>/remeshing_history.csv` and put its mesh output in the same fresh directory. With this layout the monitor can watch that directory or produce standalone remeshing and distribution exports. Existing standalone calls keep their original signature and default outputs.
 

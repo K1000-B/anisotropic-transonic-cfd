@@ -270,7 +270,7 @@ class InteriorRegressionTests(unittest.TestCase):
         from remeshing_populations import POPULATION_FIELDS
 
         source = next((ROOT / "04_euler_simulations").glob("*/adaptation.cfg"))
-        self.assertTrue(read_adaptation_config(source)["REMESH_INTERIOR_CONVERGENCE"])
+        self.assertNotIn("REMESH_INTERIOR_CONVERGENCE", read_adaptation_config(source))
         with TemporaryDirectory() as work:
             config = Path(work) / "adaptation.cfg"
             config.write_text(source.read_text()+"\nREMESH_INTERIOR_CONVERGENCE=NO\n")

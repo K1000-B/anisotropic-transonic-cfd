@@ -16,15 +16,16 @@ def read(path):
 def verify(reference, observed):
     left = json.loads((reference / "result.json").read_text())
     right = json.loads((observed / "result.json").read_text())
-    for key in ("input_sha256", "source_metric_sha256", "decisions_sha256", "mesh_sha256"):
+    for key in ("input_sha256", "source_metric_sha256", "decisions_sha256", "mesh_sha256", "status"):
         if left[key] is None or left[key] != right[key]:
             raise ValueError(f"The paired {key} differs or was not recorded.")
     old_rows, rows = read(reference), read(observed)
     if len(old_rows) != len(rows):
         raise ValueError("The fixed-pass histories have different lengths.")
+    timing_fields = {"pass_seconds", "remeshing_seconds", "boundary_relocation_seconds"}
     for old, row in zip(old_rows, rows):
         for key, value in old.items():
-            if key not in ("pass_seconds", "remeshing_seconds") and row[key] != value:
+            if key not in timing_fields and row[key] != value:
                 raise ValueError(f"Existing diagnostic {key} differs at pass {row['pass']}.")
         for suffix in ("edge_count", "quality_count", "unresolved_violations",
                        "unavoidable_violations", "blocked_violations", "other_unresolved_violations",

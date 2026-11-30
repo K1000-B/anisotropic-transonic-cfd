@@ -2,6 +2,7 @@
 
 import argparse
 import csv
+from functools import partial
 import json
 import math
 import os
@@ -10,6 +11,7 @@ import re
 import sys
 import time
 
+from workflow_settings import WORKFLOW_DEFAULTS
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ENVIRONMENT = PROJECT_ROOT / ".PROJECT_CFDvenv"
@@ -452,12 +454,12 @@ def format_figure(fig, title, *, live=False):
                         top=0.79 if live else 0.90, wspace=0.35, hspace=0.62)
 
 
-def save_figure(plt, destination, title, draw):
+def save_figure(plt, destination, title, draw, *, formats):
     fig = plt.figure(figsize=(12, 8))
     try:
         draw(fig)
         format_figure(fig, title)
-        for format in ("pdf", "png"):
+        for format in (item.lower() for item in formats):
             target = destination.with_suffix("." + format)
             temporary = target.with_suffix(f".{os.getpid()}.tmp")
             try:
@@ -469,15 +471,16 @@ def save_figure(plt, destination, title, draw):
         plt.close(fig)
 
 
-def export_report(plt, data, scope):
+def export_report(plt, data, scope, *, formats=WORKFLOW_DEFAULTS["FIGURE_FORMATS"]):
+    save = partial(save_figure, plt, formats=formats)
     state = data.refresh_state()
     records = workflow_records(data)
     if not records and data.remeshing(data.run):
         destination = data.run / "monitoring"
         destination.mkdir(exist_ok=True)
         for name, draw in STEP_PLOTS[1:]:
-            save_figure(plt, destination / name, name.title(),
-                        lambda fig: draw(fig, data, data.run))
+            if name != "distributions" or data.snapshot(data.run):
+                save(destination / name, name.title(), lambda fig: draw(fig, data, data.run))
         return
     last_cycle = int(state.get("completed_cycles", 0))
     if not state:
@@ -501,13 +504,14 @@ def export_report(plt, data, scope):
             directory = data.step_directory(row)
             title = f"Cycle {cycle} · Subiteration {row['subiteration']}"
             for name, draw in STEP_PLOTS:
-                if name != "cfd" and not data.remeshing(directory):
+                if ((name != "cfd" and not data.remeshing(directory))
+                        or (name == "distributions" and not data.snapshot(directory))):
                     continue
-                save_figure(plt, destination / f"{directory.name}_{name}", f"{title} · {name.title()}",
-                            lambda fig: draw(fig, data, directory))
+                save(destination / f"{directory.name}_{name}", f"{title} · {name.title()}",
+                     lambda fig: draw(fig, data, directory))
         if steps:
-            save_figure(plt, destination / "completed_solves", f"Cycle {cycle} · Completed CFD solves",
-                        lambda fig: draw_workflow(fig, steps, x_key="global_step"))
+            save(destination / "completed_solves", f"Cycle {cycle} · Completed CFD solves",
+                 lambda fig: draw_workflow(fig, steps, x_key="global_step"))
 
     if scope in ("all", "workflow"):
         destination = data.run / "monitoring" / "workflow"
@@ -515,18 +519,17 @@ def export_report(plt, data, scope):
         for row in records:
             if row["cycle"] == "0":
                 directory = data.step_directory(row)
-                save_figure(plt, destination / "baseline_cfd", "Baseline · CFD convergence",
-                            lambda fig: draw_cfd(fig, data, directory))
+                save(destination / "baseline_cfd", "Baseline · CFD convergence",
+                     lambda fig: draw_cfd(fig, data, directory))
         cycles = cycle_records(records, last_cycle)
         if cycles:
             with (destination / "cycle_summary.csv").open("w", encoding="utf-8", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=list(cycles[0]))
                 writer.writeheader()
                 writer.writerows(cycles)
-            save_figure(plt, destination / "cycles", "Completed adaptation cycles",
-                        lambda fig: draw_workflow(fig, cycles))
-        save_figure(plt, destination / "completed_solves", "Completed CFD solves",
-                    lambda fig: draw_workflow(fig, records, x_key="global_step"))
+            save(destination / "cycles", "Completed adaptation cycles", lambda fig: draw_workflow(fig, cycles))
+        save(destination / "completed_solves", "Completed CFD solves",
+             lambda fig: draw_workflow(fig, records, x_key="global_step"))
 
 
 LIVE_VIEWS = ("CFD", "Remeshing")
@@ -591,13 +594,13 @@ def live_state(data, steps):
 class LiveDashboard:
     """Two live plot layouts and a persistent status area."""
 
-    def __init__(self, fig, data):
+    def __init__(self, fig, data, *, follow=WORKFLOW_DEFAULTS["MONITOR_FOLLOW_PHASE"]):
         from matplotlib.widgets import Button
 
         self.fig, self.data = fig, data
         self.view = None
         self.pure_mode = False
-        self.follow = True
+        self.follow = follow
         self.axes = []
         self.legend_keys = None
         self.changed = None
@@ -935,12 +938,12 @@ class LiveDashboard:
         return True
 
 
-def show_live(plt, data, interval):
+def show_live(plt, data, interval, *, follow):
     plt.rcParams.update({"font.size": 11, "axes.labelsize": 11, "xtick.labelsize": 10,
                          "ytick.labelsize": 10})
     fig = plt.figure(figsize=(13.2, 7.6), facecolor="#fcfdfe")
     fig.canvas.manager.set_window_title("CFD adaptation monitor")
-    dashboard = LiveDashboard(fig, data)
+    dashboard = LiveDashboard(fig, data, follow=follow)
     dashboard.refresh()
     timer = fig.canvas.new_timer(interval=round(interval * 1000))
     timer.add_callback(dashboard.refresh)
@@ -956,13 +959,22 @@ def main():
     parser.add_argument("run", type=Path, help="Workflow run directory or standalone diagnostic directory.")
     parser.add_argument("--export", nargs="?", const="all", metavar="CYCLE|workflow|all",
                         help="Render PDF and PNG without a graphical window.")
-    parser.add_argument("--interval", type=float, default=2., help="Live refresh interval in seconds.")
+    parser.add_argument("--interval", type=float, help="Standalone live refresh interval in seconds (default: 2).")
+    parser.add_argument("--configured", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    if not args.run.is_dir() or not math.isfinite(args.interval) or args.interval <= 0:
-        parser.error("Supply an existing directory and a positive refresh interval.")
+    if not args.run.is_dir() or (args.interval is not None and
+                                (not math.isfinite(args.interval) or args.interval <= 0)):
+        parser.error("Supply an existing directory and a finite, positive refresh interval.")
     if args.export not in (None, "all", "workflow") and not (
             args.export.isdecimal() and int(args.export) > 0):
         parser.error("Export scope must be a positive cycle number, workflow, or all.")
+    settings = WORKFLOW_DEFAULTS
+    if args.configured:
+        manifest = args.run / "run_manifest.json"
+        settings = read_json(manifest).get("workflow_settings")
+        if settings is None:
+            parser.error(f"Missing resolved workflow settings in {manifest}.")
+    interval = args.interval if args.interval is not None else settings["MONITOR_REFRESH_INTERVAL"]
 
     import matplotlib
 
@@ -974,7 +986,7 @@ def main():
                          "pdf.fonttype": 42, "lines.linewidth": 1.3})
     data = RunData(args.run)
     if args.export:
-        export_report(plt, data, args.export)
+        export_report(plt, data, args.export, formats=settings["FIGURE_FORMATS"])
         print(f"Convergence figures saved for {args.export}: {args.run / 'monitoring'}", flush=True)
     elif "agg" == matplotlib.get_backend().casefold() or matplotlib.get_backend().casefold() in (
             "pdf", "svg", "ps", "cairo", "template"):
@@ -983,7 +995,7 @@ def main():
         return 1
     else:
         try:
-            show_live(plt, data, args.interval)
+            show_live(plt, data, interval, follow=settings["MONITOR_FOLLOW_PHASE"])
         except (ImportError, OSError, RuntimeError) as error:
             print(f"Live monitoring unavailable: {error}", file=sys.stderr, flush=True)
             return 1

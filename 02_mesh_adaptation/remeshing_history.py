@@ -68,7 +68,7 @@ class RemeshingHistory:
                  target_complexity, optimal_complexity, bounded_complexity, quality_threshold,
                  max_passes=None):
         self.path = Path(path)
-        self.snapshot = Path(snapshot)
+        self.snapshot = Path(snapshot) if snapshot is not None else None
         self.context = dict(stage=stage, cycle=cycle, subiteration=subiteration,
                             target_nodes=target_nodes, max_passes=max_passes, target_complexity=target_complexity,
                             optimal_metric_complexity=optimal_complexity,
@@ -215,27 +215,28 @@ class RemeshingHistory:
                    relocated_prepass_vertices=len(moved),
                    relocated_fraction=len(moved) / (n - accepted[0]) if n > accepted[0] else None)
 
-        lower = min(float(lengths.min()), low) / 1.001
-        upper = min(max(float(lengths.max()), high) * 1.001, np.finfo(float).max)
-        length_bins = np.geomspace(lower, upper, 49)
-        quality_bins = np.linspace(0., max(1.000000000001, metric.max(), physical.max()), 41)
-        snapshot = dict(metadata, distributions={})
         marker_rows = []
         for marker, indices in self.markers.items():
             values = boundary_lengths[indices]
             marker_rows.append({**metadata, "marker": marker, **edge_statistics(values, low, high),
                                 **distribution(values, (1, 5, 25, 75, 95, 99))})
-        for name, values, bins in (("edge_length", lengths, length_bins),
-                                   ("metric_quality", metric, quality_bins),
-                                   ("physical_quality", physical, quality_bins)):
-            snapshot["distributions"][name] = np.histogram(values, bins)[0].tolist()
-        snapshot["boundary"] = {marker: np.histogram(boundary_lengths[indices], length_bins)[0].tolist()
-                                for marker, indices in self.markers.items()}
-        snapshot.update(length_bins=length_bins.tolist(), quality_bins=quality_bins.tolist(),
-                        thresholds=[low, high, self.quality_threshold])
-        temporary = self.snapshot.with_suffix(".tmp")
-        temporary.write_text(json.dumps(snapshot) + "\n", encoding="utf-8")
-        os.replace(temporary, self.snapshot)
+        if self.snapshot is not None:
+            lower = min(float(lengths.min()), low) / 1.001
+            upper = min(max(float(lengths.max()), high) * 1.001, np.finfo(float).max)
+            length_bins = np.geomspace(lower, upper, 49)
+            quality_bins = np.linspace(0., max(1.000000000001, metric.max(), physical.max()), 41)
+            snapshot = dict(metadata, distributions={})
+            for name, values, bins in (("edge_length", lengths, length_bins),
+                                       ("metric_quality", metric, quality_bins),
+                                       ("physical_quality", physical, quality_bins)):
+                snapshot["distributions"][name] = np.histogram(values, bins)[0].tolist()
+            snapshot["boundary"] = {marker: np.histogram(boundary_lengths[indices], length_bins)[0].tolist()
+                                    for marker, indices in self.markers.items()}
+            snapshot.update(length_bins=length_bins.tolist(), quality_bins=quality_bins.tolist(),
+                            thresholds=[low, high, self.quality_threshold])
+            temporary = self.snapshot.with_suffix(".tmp")
+            temporary.write_text(json.dumps(snapshot) + "\n", encoding="utf-8")
+            os.replace(temporary, self.snapshot)
         append_rows(self.path.with_name("boundary_marker_history.csv"), marker_rows)
         append_rows(self.path, [row])
 

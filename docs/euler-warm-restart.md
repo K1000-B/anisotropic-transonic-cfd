@@ -1,6 +1,6 @@
 # Steady Euler warm restart
 
-`WARM_RESTART = YES` is the default for the direct, steady, single-zone 2D Euler workflow with a perfect gas and prescribed incidence. The baseline solve starts from freestream. Each adapted solve starts from the conservative state of the preceding verified mesh and restart pair. Set `WARM_RESTART = NO` to recover cold starts at every solve. RANS keeps its existing cold-start path. Unsupported Euler thermodynamics or fixed-lift mode require cold starts. The transfer is independent of the remeshing convergence options.
+`WARM_RESTART = YES` in `workflow.cfg` is the default for the direct, steady, single-zone 2D Euler workflow with a perfect gas and prescribed incidence. The baseline solve starts from freestream. Each adapted solve starts from the conservative state of the preceding verified mesh and restart pair. Set `WARM_RESTART = NO` to recover cold starts at every solve. RANS keeps its existing cold-start path. Unsupported Euler thermodynamics or fixed-lift mode require cold starts. The transfer is independent of the remeshing convergence options. [Workflow configuration](workflow-configuration.md)
 
 ## Interpolation and admissibility
 

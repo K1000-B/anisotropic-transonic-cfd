@@ -2173,6 +2173,7 @@ def mesh_adaptation(
     *,
     diagnostics=None,
     history_path=None,
+    save_distributions=True,
     stage="standalone",
     cycle=1,
     subiteration=1,
@@ -2435,7 +2436,7 @@ def mesh_adaptation(
         from remeshing_history import RemeshingHistory
 
         history_options["history"] = RemeshingHistory(
-            history_path, Path(output_path).with_name("remeshing_distributions.json"),
+            history_path, Path(output_path).with_name("remeshing_distributions.json") if save_distributions else None,
             stage=stage, cycle=cycle, subiteration=subiteration, target_nodes=target_nodes,
             target_complexity=C_star, optimal_complexity=C_optimal, bounded_complexity=C_bounded,
             quality_threshold=FINAL_QUALITY, max_passes=max_iterations,

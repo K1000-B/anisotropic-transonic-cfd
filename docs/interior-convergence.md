@@ -6,7 +6,7 @@ A boundary-adjacent triangle contains at least one marked boundary vertex. Every
 
 ## Stopping conditions
 
-The optional `REMESH_INTERIOR_CONVERGENCE = YES` adaptation parameter defaults to `YES`. It operates when both `BOUNDARY_ADAPTATION` and `REMESH_PRACTICAL_CONVERGENCE` are enabled. Setting it to `NO` recovers the Mission 02 termination policy. Setting either of the two existing controls to `NO` also disables the additional stopping condition. All thresholds use the existing practical convergence settings.
+`REMESH_INTERIOR_CONVERGENCE` in `workflow.cfg` defaults to YES when both `BOUNDARY_ADAPTATION` and `REMESH_PRACTICAL_CONVERGENCE` are enabled. Setting it to NO recovers the Mission 02 termination policy. If either parent is disabled, omit the interior switch or set it to NO. The numerical tolerances remain in `adaptation.cfg`. [Configuration reference](workflow-configuration.md)
 
 For each of five completed passes, pure interior edges must have conformity at least 0.98, logarithmic violation RMS at most 0.05, and maximum logarithmic violation at most 0.35. Pure interior triangles must have metric mean ratio at least 0.20. The original global topology activity and RMS metric displacement must remain at most 0.02 and 0.08. Both pure populations must be nonempty throughout the window. No unresolved marked edge violation may remain on any of these passes.
 
@@ -38,8 +38,9 @@ From the repository root, verify the project interpreter as documented in [envir
 .PROJECT_CFDvenv/bin/python -B -m unittest discover -s tests -v
 
 case_dir=04_euler_simulations/NACA0012_Harris_M0791_AOAm014
-.PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py --monitor \
-  "$case_dir/baseline.su2" "$case_dir/config.cfg" "$case_dir/adaptation.cfg"
+.PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py \
+  "$case_dir/baseline.su2" "$case_dir/config.cfg" \
+  "$case_dir/adaptation.cfg" "$case_dir/workflow.cfg"
 ```
 
 The [verification report](interior-verification.md) supplies the fixed-input benchmark commands, measured exclusions, stopping outcomes and performance.

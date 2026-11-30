@@ -2,6 +2,12 @@
 
 Last updated: 2026-11-30.
 
+## Final configuration refactoring
+
+The standard Euler workflow now takes the mesh and the three case files `config.cfg`, `adaptation.cfg` and `workflow.cfg`. The existing Euler case keeps its physical configuration, scientific schedule and mesh. The run snapshots all three files and records the resolved execution settings. The previous three-path command remains available during migration. [Inventory, parameter reference and launch command](workflow-configuration.md)
+
+The final host suite passed 78 tests. The legacy/new regression matched the source tensors, operation trace, termination, SU2 mesh and effective solve configs. The retained second-cycle benchmark also matched the numerical reference `b2d2eac`. The bounded four-rank Euler run `run_011` verified cold baseline startup, native warm restart, preserved boundary geometry and the configured headless PNG summary. Both solves reached their 100-iteration caps. [Verification and reproduction](workflow-configuration-verification.md)
+
 ## Second refactoring, Mission 03
 
 The branch includes steady Euler warm-start transfer, optional relocation of adaptive marked vertices along their original segments and compact monitoring indicators. The final host rerun passed all 69 tests. Mission 02 bis remains reproducible at `49c2085`. The disabled-feature regression matches its ordered numerical decisions, source metric and SU2 output bytes on the second retained cycle.

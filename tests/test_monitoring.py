@@ -365,7 +365,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(workflow.read_assignments(restart.with_name("config.cfg"))[1]["RESTART_SOL"],
                                  "YES")
                 previous_solution = restart.with_name("restart_flow.csv")
-            launch.assert_called_once_with("--export", "all")
+            launch.assert_called_once_with("--configured", "--export", "all")
 
     def test_headless_exports_and_live_fallback(self):
         with tempfile.TemporaryDirectory() as work:

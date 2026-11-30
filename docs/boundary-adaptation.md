@@ -32,12 +32,10 @@ Mission 02 bis adds optional `interior_convergence` after strict and constrained
 
 ## Configuration
 
-The original case controls remain valid. Optional fields in the adaptation configuration use these defaults.
+Set `BOUNDARY_ADAPTATION`, `BOUNDARY_RELOCATION`, `REMESH_PRACTICAL_CONVERGENCE` and `REMESH_INTERIOR_CONVERGENCE` in `workflow.cfg`. The numerical limits in `adaptation.cfg` retain the following defaults. [Workflow configuration and feature dependencies](workflow-configuration.md)
 
 | Parameter | Default | Meaning |
 | --- | ---: | --- |
-| `BOUNDARY_ADAPTATION` | `YES` | Enable baseline-constrained boundary splitting, collapsing and interior-to-boundary collapses |
-| `REMESH_PRACTICAL_CONVERGENCE` | `YES` | Enable practical convergence and stagnation when boundary adaptation is enabled |
 | `REMESH_CONVERGENCE_WINDOW` | 5 | Number of completed passes used for stability |
 | `REMESH_MIN_CONFORMITY` | 0.98 | Minimum fraction of conforming edges in the non-exempt population |
 | `REMESH_MAX_VIOLATION_RMS` | 0.05 | Maximum RMS log violation in the non-exempt population |
@@ -52,7 +50,7 @@ The two live tabs and their three plots remain. The remeshing residual panel dis
 
 ## Adaptive boundary vertex relocation
 
-The adaptive workflow defaults to `BOUNDARY_RELOCATION=YES` when boundary adaptation is active. A retained adaptive vertex can move only along the original marked baseline segment between its two current marked neighbours. Permanent baseline vertices and marker junctions remain fixed. Elementary calls preserve their previous behaviour unless explicitly passed `boundary_relocation=True` with a baseline reference.
+The adaptive workflow defaults to `BOUNDARY_RELOCATION=YES` when boundary adaptation is active. An explicit YES in `workflow.cfg` requires `BOUNDARY_ADAPTATION=YES`. A retained adaptive vertex can move only along the original marked baseline segment between its two current marked neighbours. Permanent baseline vertices and marker junctions remain fixed. Elementary calls preserve their previous behaviour unless explicitly passed `boundary_relocation=True` with a baseline reference.
 
 After the interior relocation phase, adaptive marked vertices are visited in working ID order. The exact metric midpoint between the neighbours supplies the candidate. A six-step halving search in the baseline segment parameter tries the full motion and its reductions. Each candidate preserves strict segment ordering with the existing floating-point separation tolerance, uses the existing source support and cavity orientation/area checks, and must improve the cavity minimum metric quality by the existing relocation gain. The existing incident-edge upper guard applies. Both the maximum adjacent marked-edge log violation and the number of violating adjacent marked edges must be nonincreasing. The absolute log-length difference of the two marked edges must strictly decrease.
 

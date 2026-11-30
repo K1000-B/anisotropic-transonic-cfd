@@ -87,7 +87,7 @@ class ConvergenceTests(unittest.TestCase):
     def test_case_config_defaults_and_overrides(self):
         config = next((ROOT / "04_euler_simulations").glob("*/adaptation.cfg"))
         defaults = read_adaptation_config(config)
-        self.assertTrue(defaults["BOUNDARY_ADAPTATION"])
+        self.assertNotIn("BOUNDARY_ADAPTATION", defaults)
         self.assertEqual(defaults["CONVERGENCE_SETTINGS"], ConvergenceSettings())
         with TemporaryDirectory() as directory:
             updated = Path(directory) / "adaptation.cfg"
