@@ -1,6 +1,7 @@
 """Measure one revision with fixed inputs and an explicitly selected stopping policy."""
 
 import argparse
+from collections import Counter
 import hashlib
 import importlib.util
 import json
@@ -27,6 +28,9 @@ def main():
     parser.add_argument("--passes", type=int, default=20)
     parser.add_argument("--policy", choices=("original", "practical", "interior"), default="original")
     parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--boundary-relocation", action="store_true")
+    parser.add_argument("--inspect-boundary", action="store_true")
+    parser.add_argument("--gradation-diagnostics", action="store_true")
     args = parser.parse_args()
     if bool(args.input) == bool(args.square):
         parser.error("Select one retained input or square grid size.")
@@ -68,22 +72,73 @@ def main():
 
     digest = hashlib.sha256()
     pass_digests = []
-    if args.trace:
+    boundary_defects = []
+    gradation_subject = []
+    edge_rejections, relocation_rejections = {}, {}
+    if args.trace or args.inspect_boundary or args.gradation_diagnostics:
         record = RemeshingHistory.record
         def record_trace(self, *parameters, **keywords):
-            pass_digests.append(digest.hexdigest())
+            if args.trace:
+                pass_digests.append(digest.hexdigest())
+            if args.gradation_diagnostics:
+                mesh, remesher = parameters[:2]
+                gradation_subject[:] = [mesh, remesher.field, remesher.tracker]
+            if args.inspect_boundary:
+                mesh, remesher = parameters[:2]
+                tracker = remesher.tracker
+                edges = mesh.edges
+                subdivisions = Counter(mesh.boundary_segments.values())
+                boundary_defects.clear()
+                for key, segment in mesh.boundary_segments.items():
+                    slot = mesh.edge_ids[key]
+                    length = float(edges.length[slot])
+                    if tracker.low <= length <= tracker.high:
+                        continue
+                    generation = int(edges.generation[slot])
+                    state = (slot, generation, length)
+                    if tracker.infeasible[segment] and subdivisions[segment] == 1:
+                        continue
+                    a, b, tag = mesh.boundary_reference.segments[segment]
+                    boundary_defects.append(dict(
+                        segment=segment, marker=tag, baseline_endpoints=(a, b),
+                        endpoints=mesh.vertices.xy[list(key)].tolist(), length=length,
+                        feasibility="feasible" if tracker.feasible[segment] else
+                        "infeasible" if tracker.infeasible[segment] else "indeterminate",
+                        split_or_collapse_rejection=edge_rejections.get(state),
+                        relocation_rejections=[relocation_rejections.get(v) for v in key],
+                    ))
+                edge_rejections.clear()
+                relocation_rejections.clear()
             return record(self, *parameters, **keywords)
         RemeshingHistory.record = record_trace
         def traced(method, index):
             def call(self, slot, *parameters):
                 endpoints = (slot, -1) if index == 3 else tuple(self.mesh.edges.endpoints[slot])
+                state = None
+                e = self.mesh.edges
+                if args.inspect_boundary and index in (0, 1) and e.frozen[slot]:
+                    state = slot, int(e.generation[slot]), float(e.length[slot])
                 result = method(self, slot, *parameters)
-                outcome = (-1 if result is None else result) if index == 0 else int(result)
-                digest.update(struct.pack("<Bqqq", index, *endpoints, outcome))
+                if state is not None and (result is None if index == 0 else not result):
+                    edge_rejections[state] = ("split" if index == 0 else "collapse", self.rejection_reason)
+                if args.trace:
+                    outcome = (-1 if result is None else result) if index == 0 else int(result)
+                    digest.update(struct.pack("<Bqqq", index, *endpoints, outcome))
                 return result
             return call
-        for index, name in enumerate(("split", "collapse", "swap", "relocate")):
-            setattr(module.Remesher, name, traced(getattr(module.Remesher, name), index))
+        if args.trace or args.inspect_boundary:
+            for index, name in enumerate(("split", "collapse", "swap", "relocate")):
+                setattr(module.Remesher, name, traced(getattr(module.Remesher, name), index))
+        if args.boundary_relocation and (args.trace or args.inspect_boundary):
+            relocate = module._relocate_boundary
+            def traced_relocation(remesher, vertex, neighbors):
+                changes = relocate(remesher, vertex, neighbors)
+                if changes is None:
+                    relocation_rejections[vertex] = remesher.rejection_reason
+                if args.trace:
+                    digest.update(struct.pack("<Bqqq", 4, vertex, -1, int(changes is not None)))
+                return changes
+            module._relocate_boundary = traced_relocation
 
     tensors = {}
     build = module.build_metric_field
@@ -93,6 +148,8 @@ def main():
     module.build_metric_field = capture
     settings = ConvergenceSettings() if args.policy != "original" else None
     extra = {}
+    if args.boundary_relocation:
+        extra["boundary_relocation"] = True
     if args.policy == "interior":
         extra["interior_convergence"] = True
     elif "interior_convergence" in module.mesh_adaptation.__kwdefaults__:
@@ -111,8 +168,16 @@ def main():
                   input_sha256=hashlib.sha256(input_path.read_bytes()).hexdigest(),
                   mesh_sha256=hashlib.sha256((args.output / "mesh.su2").read_bytes()).hexdigest(),
                   decisions_sha256=digest.hexdigest() if args.trace else None,
-                  pass_decisions_sha256=pass_digests)
+                  pass_decisions_sha256=pass_digests, boundary_relocation=args.boundary_relocation,
+                  unresolved_marked_edges=boundary_defects if args.inspect_boundary else None)
     (args.output / "result.json").write_text(json.dumps(result, indent=2)+"\n")
+    if args.gradation_diagnostics:
+        from investigate_metric_gradation import metric_variation_report
+
+        started = perf_counter()
+        variation = metric_variation_report(*gradation_subject, (minimum, maximum, aspect))
+        variation["analysis_seconds"] = perf_counter() - started
+        (args.output / "metric_variation.json").write_text(json.dumps(variation, indent=2) + "\n")
 
 
 if __name__ == "__main__":
