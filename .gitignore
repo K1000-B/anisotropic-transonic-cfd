@@ -34,6 +34,14 @@ htmlcov/
 /04_euler_simulations/**/results/
 /05_rans_simulations/**/results/
 
+# Local trial exports and archives for the current cases
+/01_baseline_mesh/geometry/mesh.msh
+/01_baseline_mesh/geometry/mesh.su2
+/04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER.zip
+/05_rans_simulations/RANS_Mesher/mesh.su2
+/05_rans_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_RANS/mesh_rans.su2
+/CFD26_projectReview1.pdf
+
 # Document build artifacts
 *.aux
 *.bbl

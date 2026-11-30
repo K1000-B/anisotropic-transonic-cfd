@@ -58,7 +58,7 @@ Open the main `.geo` in the Gmsh GUI to edit its parameter panel. For CLI overri
 
 ## Results, metric definitions and acceptance
 
-The reviewed `reference/` snapshot contains the MSH mesh, `quality.json` and five figures. The original SU2 export was moved unchanged into the [exploratory Euler case](../04_euler_simulations/NACA0012_Harris_M0791_AOAm014/baseline.su2). Its SHA-256 remains `0f165ea5c452c48fa1200d8fcc347de79f579eb17d7a714934baa4e5c3d1f58e`, matching the `baseline.su2` entry in the historical quality JSON. Across these locations the reviewed snapshot remains about 3.95 MB, with each mesh below 1 MB: a deliberate selected-reference exception to ordinary ignored `runs/` storage. Do not accumulate subsequent generated runs here. Logs and drafts remain in ignored run storage.
+The reviewed `reference/` snapshot contains the MSH mesh, `quality.json` and five figures. The original SU2 export was moved unchanged into the historical exploratory Euler case, preserved in Git history. Its SHA-256 remains `0f165ea5c452c48fa1200d8fcc347de79f579eb17d7a714934baa4e5c3d1f58e`, matching the `baseline.su2` entry in the historical quality JSON. Across these locations the reviewed snapshot remains about 3.95 MB, with each mesh below 1 MB: a deliberate selected-reference exception to ordinary ignored `runs/` storage. Do not accumulate subsequent generated runs here. Logs and drafts remain in ignored run storage.
 
 | Indicator | Observed |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 Scientific project investigating Hessian-based anisotropic triangular mesh adaptation for transonic airfoil shock capture, followed by an assessment of viscous effects and boundary-layer resolution.
 
-**Status:** a native parametric NACA 0012 baseline mesh was generated and geometrically verified (7154 nodes, 13702 triangles). Three elementary Python programs, an automated orchestrator, seven analytical metric regressions and an [exploratory Euler case](04_euler_simulations/NACA0012_Harris_M0791_AOAm014/README.md) are present. Log-screening and metric-coverage fixes have targeted test evidence. Complete workflow verification, numerical uncertainty assessment and experimental validation remain pending. See [project status](docs/project-status.md) for the evidence boundaries.
+**Status:** a native parametric NACA 0012 baseline mesh was generated and geometrically verified (7154 nodes, 13702 triangles). Three elementary Python programs, an automated orchestrator, seven analytical metric regressions and an [exploratory Euler case](04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER/README.md) are present. Log-screening and metric-coverage fixes have targeted test evidence. Complete workflow verification, numerical uncertainty assessment and experimental validation remain pending. See [project status](docs/project-status.md) for the evidence boundaries.
 
 ## Scientific approach
 
@@ -33,7 +33,7 @@ Each case contains `baseline.su2`, `config.cfg`, `adaptation.cfg` and `workflow.
 Use the existing `.PROJECT_CFDvenv` and verify interpreter identity according to [environment.md](docs/environment.md). From the checkout root:
 
 ```bash
-case_dir=04_euler_simulations/NACA0012_Harris_M0791_AOAm014
+case_dir=04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER
 .PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py \
   "$case_dir/baseline.su2" "$case_dir/config.cfg" \
   "$case_dir/adaptation.cfg" "$case_dir/workflow.cfg"

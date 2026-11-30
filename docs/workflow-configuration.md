@@ -7,7 +7,7 @@ A case has an initial triangular SU2 mesh and three independent configuration fi
 Verify the designated interpreter using [the environment guide](environment.md#host-python). From the checkout root:
 
 ```bash
-case_dir=04_euler_simulations/NACA0012_Harris_M0791_AOAm014
+case_dir=04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER
 .PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py \
   "$case_dir/baseline.su2" "$case_dir/config.cfg" \
   "$case_dir/adaptation.cfg" "$case_dir/workflow.cfg"

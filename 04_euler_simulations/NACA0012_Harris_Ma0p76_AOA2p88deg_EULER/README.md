@@ -7,10 +7,10 @@ This directory versions the user's existing inputs without retuning their physic
 | `baseline.su2` | Current native SU2 baseline with 7,129 vertices and 13,652 triangles |
 | `config.cfg` | Current steady Euler setup with Mach 0.76, incidence 2.88 degrees, CFL 10 and `farfield` assigned to `MARKER_FAR` |
 | `adaptation.cfg` | Mach-sensor schedule with budgets of 20,000, 35,000 and 50,000 vertices, 2, 2 and 3 adaptations per cycle, and 20 remeshing passes per adaptation |
-| `workflow.cfg` | Four MPI ranks, Euler warm restart, boundary features, headless default, and the focused plot on the `airfoil` marker |
+| `workflow.cfg` | Four MPI ranks, Euler warm restart, boundary features and headless execution with optional figures disabled |
 | `results/` | Ignored generated computations and diagnostics; excluded from publication |
 
-The current baseline SHA-256 is `5230af3ca43f77bfbe85401a61372863adc32a259c7ce1b5806524a983ac4765`. The original 7,154-node reviewed snapshot is recorded in the [baseline qualification](../../01_baseline_mesh/README.md). The directory name preserves the earlier Mach 0.791 and incidence −0.14 degree case label.
+The current baseline SHA-256 is `5230af3ca43f77bfbe85401a61372863adc32a259c7ce1b5806524a983ac4765`. It matches the tracked stage-01 SU2 mesh byte for byte. The original 7,154-node reviewed snapshot is recorded in the [baseline qualification](../../01_baseline_mesh/README.md). The previous case layout is available in Git history under the Mach 0.791 and incidence −0.14 degree label.
 
 The configuration comments attribute the test point to C. D. Harris, NASA TM-81927 (1981), Fig. 40(l), p. 135; the [NASA catalogue record](https://ntrs.nasa.gov/citations/19810014503) is supplied as a reference link. This user-provided figure/condition attribution was not independently revalidated during the Git publication task. No experimental dataset, paper or third-party coordinate file is redistributed here.
 

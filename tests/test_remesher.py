@@ -276,7 +276,7 @@ class InterfaceTests(unittest.TestCase):
             expected = {(tuple(sorted(map(tuple, pair))), tag) for pair, tag in
                         zip(data['points'][data['boundary_edges']], data['boundary_tags'])}
             self.assertEqual(boundary, expected)
-        case = ROOT / '04_euler_simulations/NACA0012_Harris_M0791_AOAm014/adaptation.cfg'
+        case = ROOT / '04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER/adaptation.cfg'
         self.assertEqual(read_adaptation_config(case)['SENSOR'], 'MACH')
 
     def test_public_metric_callables_remain_symmetric(self):
