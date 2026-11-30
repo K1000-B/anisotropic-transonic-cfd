@@ -324,6 +324,10 @@ class MonitorTests(unittest.TestCase):
             options["on_remeshing"]()
             return "interior_convergence"
 
+        def transfer(_mesh, _solution, _target, restart, _gamma, diagnostics):
+            restart.touch()
+            diagnostics.update(transfer_seconds=0., restart_validation="host_validated")
+
         with (tempfile.TemporaryDirectory() as work,
               patch.object(workflow, "inspect_container", return_value={"State": {"Running": False}}),
               patch.object(workflow, "host_to_container_path"),
@@ -335,6 +339,8 @@ class MonitorTests(unittest.TestCase):
               patch.object(workflow, "resolve_sensor_name", return_value="Mach"),
               patch.object(workflow, "extract_solution"),
               patch.object(workflow, "mesh_adaptation", side_effect=adapted),
+              patch.object(workflow, "transfer_euler_restart", side_effect=transfer) as transferred,
+              patch.object(workflow, "verify_restart_log") as verified_restart,
               patch.object(workflow.WorkflowProgress, "launch") as launch,
               redirect_stdout(io.StringIO())):
             run = workflow.adaptive_workflow(case / "baseline.su2", case / "config.cfg",
@@ -342,6 +348,17 @@ class MonitorTests(unittest.TestCase):
             progress = json.loads((run / "workflow_progress.json").read_text())
             self.assertEqual(progress["completed_cycles"], progress["total_cycles"])
             self.assertEqual(progress["status"], "completed")
+            self.assertEqual(transferred.call_count, progress["total_steps"])
+            self.assertEqual(verified_restart.call_count, progress["total_steps"])
+            previous_solution = run / "baseline" / "restart_flow.csv"
+            for invocation in transferred.call_args_list:
+                source_mesh, source_solution, target_mesh, restart, _, _ = invocation.args
+                self.assertEqual(source_solution, previous_solution)
+                self.assertEqual(source_mesh, previous_solution.with_name("mesh.su2"))
+                self.assertEqual(restart.parent, target_mesh.parent)
+                self.assertEqual(workflow.read_assignments(restart.with_name("config.cfg"))[1]["RESTART_SOL"],
+                                 "YES")
+                previous_solution = restart.with_name("restart_flow.csv")
             launch.assert_called_once_with("--export", "all")
 
     def test_headless_exports_and_live_fallback(self):

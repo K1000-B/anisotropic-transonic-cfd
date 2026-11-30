@@ -44,13 +44,15 @@ from remeshing_populations import POPULATION_FIELDS
 from run_simulation import (
     CONTAINER_NAME, N_CORES, host_to_container_path, inspect_container, run_simulation,
 )
+from transfer_euler_state import transfer_euler_restart
 from workflow_progress import WorkflowProgress
 
 
 CYCLE_KEYS = ("SUBITER", "BUDGET", "FLOW_ITER", "HMINS", "P_NORMS", "ARMAXS")
 GLOBAL_KEYS = ("SENSOR", "CHORD", "HMAX", "EPSILON", "COLLAPSE_THRESHOLD",
                "SPLIT_THRESHOLD", "REMESH_MAX_ITER")
-BOOLEAN_KEYS = ("BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE", "REMESH_INTERIOR_CONVERGENCE")
+BOOLEAN_KEYS = ("BOUNDARY_ADAPTATION", "REMESH_PRACTICAL_CONVERGENCE",
+                "REMESH_INTERIOR_CONVERGENCE", "WARM_RESTART")
 CONVERGENCE_KEYS = {
     "REMESH_CONVERGENCE_WINDOW": "window",
     "REMESH_MIN_CONFORMITY": "minimum_conformity",
@@ -78,7 +80,8 @@ HISTORY_FIELDS = (
     "algorithmically_blocked_violations unclassified_violations unresolved_violations "
     "unavoidable_violation_rms unavoidable_violation_max constrained_edge_count "
     "constrained_conformity constrained_violation_rms constrained_violation_max "
-    "actual_flow_iterations cfd_convergence_status final_history_values"
+    "actual_flow_iterations cfd_convergence_status final_history_values "
+    "initialization_strategy transfer_seconds transfer_report"
 ).split()
 HISTORY_FIELDS.extend(POPULATION_FIELDS)
 
@@ -406,7 +409,7 @@ def rewrite_configuration(reference_path, replacements):
 
 
 def prepare_cfd_config(reference_config_path, mesh_path, flow_iterations,
-                       output_directory, solver, sensor, dependencies):
+                       output_directory, solver, sensor, dependencies, *, restart=None):
     """Write a retained local config, changing execution/output controls only."""
     _, values = read_assignments(reference_config_path)
     replacements = snapshot_dependencies(dependencies, output_directory)
@@ -418,6 +421,10 @@ def prepare_cfd_config(reference_config_path, mesh_path, flow_iterations,
         "CONV_FILENAME": "history", "WRT_RESTART_OVERWRITE": "YES",
         "WRT_VOLUME_OVERWRITE": "YES", "HISTORY_WRT_FREQ_INNER": "1",
     })
+    if restart is not None:
+        if restart.parent != output_directory or restart.suffix != ".csv" or not restart.is_file():
+            raise ValueError("Warm restart requires an ASCII solution in the solve directory.")
+        replacements.update(RESTART_SOL="YES", SOLUTION_FILENAME=restart.stem)
     # Preserve additional requested output formats and their frequency pairing.
     outputs = value_tokens(values.get("OUTPUT_FILES", "(RESTART, PARAVIEW, SURFACE_PARAVIEW)"))
     outputs = [item.upper() for item in outputs]
@@ -465,6 +472,20 @@ def prepare_cfd_config(reference_config_path, mesh_path, flow_iterations,
     path = output_directory / "config.cfg"
     path.write_text(rewrite_configuration(reference_config_path, replacements), encoding="utf-8")
     return path
+
+
+def warm_restart_gamma(reference_config):
+    """Validate the physics supported by the transfer, independently of SU2."""
+    _, values = read_assignments(reference_config)
+    if values.get("FIXED_CL_MODE", "NO").upper() != "NO":
+        raise ValueError("Warm restart requires fixed incidence and does not transfer fixed-lift metadata.")
+    model = values.get("FLUID_MODEL", "STANDARD_AIR").upper()
+    if model not in {"STANDARD_AIR", "IDEAL_GAS"}:
+        raise ValueError(f"Warm restart requires a perfect-gas Euler case, got {model}.")
+    gamma = 1.4 if model == "STANDARD_AIR" else float(values.get("GAMMA_VALUE", "1.4"))
+    if not math.isfinite(gamma) or gamma <= 1:
+        raise ValueError("Warm restart requires finite ideal-gas gamma greater than one.")
+    return gamma
 
 
 # ---------------------------------------------------------------------------
@@ -587,6 +608,14 @@ def verify_cfd_outputs(mesh_path, directory, sensor, flow_iterations):
         raise ValueError("VTU header does not match the current mesh counts.")
     diagnostics = inspect_history(history, directory / "su2.log", flow_iterations)
     return restart, vtu, diagnostics
+
+
+def verify_restart_log(log, restart):
+    """Confirm the solver announced the intended ASCII input."""
+    message = f"Read flow solution from: {restart.stem}."
+    with log.open(encoding="utf-8") as stream:
+        if not any(line.strip() == message for line in stream):
+            raise ValueError(f"SU2 did not report reading {restart.name}.")
 
 
 def determine_plot_limits(mesh_data, chord):
@@ -752,6 +781,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
     solver = detect_cfd_solver(config_path)
     adaptation_path = resolve_input_file(adaptation_config_path, {".cfg", ".txt"})
     parameters = read_adaptation_config(adaptation_path)
+    warm_gamma = warm_restart_gamma(config_path) if solver == "EULER" and parameters["WARM_RESTART"] else None
     boundary_reference = BoundaryReference(mesh_data[0], mesh_data[2], mesh_data[3]) \
         if parameters["BOUNDARY_ADAPTATION"] else None
     convergence = parameters["CONVERGENCE_SETTINGS"] if parameters["REMESH_PRACTICAL_CONVERGENCE"] else None
@@ -824,7 +854,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                   target_nodes=None, sensor=sensor)
         plot_time = time.perf_counter() - timer
         print("[3/3] Running CFD simulation", flush=True)
-        progress.update(phase="CFD", cfd_status="running")
+        progress.update(phase="CFD", cfd_status="running", initialization_strategy="cold start")
         timer = time.perf_counter()
         run_simulation(current_mesh, local_config, log_path=baseline / "su2.log")
         cfd_time = time.perf_counter() - timer
@@ -838,6 +868,7 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
             **context, **cfd_diagnostics, "global_step": 0, "cycle": 0, "subiteration": 0,
             "actual_nodes": len(mesh_data[0]), "actual_triangles": len(mesh_data[1]),
             "flow_iteration_limit": parameters["FLOW_ITER"][0], "plot_runtime_seconds": plot_time,
+            "initialization_strategy": "cold_start",
             "cfd_runtime_seconds": cfd_time, "total_runtime_seconds": time.perf_counter() - step_started,
             "mesh_path": current_mesh.relative_to(run).as_posix(),
             "restart_path": current_solution.relative_to(run).as_posix(),
@@ -865,7 +896,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                 progress.update(cycle=cycle, subiteration=subiteration, step=global_step,
                                 directory=directory.relative_to(run).as_posix(), phase="extraction",
                                 target_nodes=budget, actual_nodes=nodes, cfd_status="pending",
-                                remeshing_status="pending", flow_iteration_limit=parameters["FLOW_ITER"][c])
+                                remeshing_status="pending", flow_iteration_limit=parameters["FLOW_ITER"][c],
+                                initialization_strategy="pending", transfer_status=None, transfer_seconds=None)
                 step_started = time.perf_counter()
                 print("\n" + "=" * 60 + f"\nCYCLE {cycle}/{len(parameters['SUBITER'])} - "
                       f"SUBITERATION {subiteration}/{parameters['SUBITER'][c]}\n" + "=" * 60)
@@ -931,10 +963,38 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                           case_name=case.name, cycle=cycle, subiteration=subiteration,
                           global_step=global_step, target_nodes=budget, sensor=sensor)
                 plot_time = time.perf_counter() - timer
+                restart, transfer_path, transfer = None, None, {}
+                strategy = "cold_start"
+                if warm_gamma is not None:
+                    restart = directory / "solution_flow.csv"
+                    transfer_path = directory / "solution_transfer.json"
+                    strategy = "warm_restart"
+                    transfer.update(
+                        source_mesh=current_mesh.relative_to(run).as_posix(),
+                        source_solution=current_solution.relative_to(run).as_posix(),
+                        source_cfd_status=cfd_diagnostics["cfd_convergence_status"],
+                        target_mesh=new_mesh.relative_to(run).as_posix(),
+                        target_restart=restart.relative_to(run).as_posix(),
+                        initialization_strategy=strategy, solver_validation="pending",
+                    )
+                    progress.update(phase="solution transfer", transfer_status="running",
+                                    initialization_strategy="warm restart")
+                    try:
+                        transfer_euler_restart(current_mesh, current_solution, new_mesh, restart,
+                                               warm_gamma, transfer)
+                    except (OSError, ValueError) as error:
+                        transfer["error"] = str(error)
+                        progress.update(transfer_status="failed")
+                        raise
+                    finally:
+                        transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
+                    progress.update(transfer_status="ready", transfer_seconds=transfer["transfer_seconds"])
                 local_config = prepare_cfd_config(reference, new_mesh, parameters["FLOW_ITER"][c],
-                                                  directory, solver, sensor, retained_dependencies)
+                                                  directory, solver, sensor, retained_dependencies,
+                                                  restart=restart)
                 print("[4/4] Running CFD simulation", flush=True)
-                progress.update(phase="CFD", actual_nodes=nodes, cfd_status="running")
+                progress.update(phase="CFD", actual_nodes=nodes, cfd_status="running",
+                                initialization_strategy=strategy.replace("_", " "))
                 timer = time.perf_counter()
                 run_simulation(new_mesh, local_config, log_path=directory / "su2.log")
                 cfd_time = time.perf_counter() - timer
@@ -942,6 +1002,11 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                                 cfd_status="checking outputs")
                 new_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
                     new_mesh, directory, sensor, parameters["FLOW_ITER"][c])
+                if transfer_path is not None:
+                    verify_restart_log(directory / "su2.log", restart)
+                    transfer["solver_validation"] = "outputs_verified"
+                    transfer["target_cfd_status"] = cfd_diagnostics["cfd_convergence_status"]
+                    transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
                 step_time = time.perf_counter() - step_started
 
                 # The NPZ describes the previous pair, while mesh.su2 and the
@@ -957,6 +1022,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path, *, monitor
                     "split_threshold": parameters["SPLIT_THRESHOLD"],
                     "remesh_max_iterations": parameters["REMESH_MAX_ITER"],
                     "flow_iteration_limit": parameters["FLOW_ITER"][c], "remeshing_status": status,
+                    "initialization_strategy": strategy, "transfer_seconds": transfer.get("transfer_seconds"),
+                    "transfer_report": transfer_path.relative_to(run).as_posix() if transfer_path else "",
                     "extraction_runtime_seconds": extraction_time,
                     "adaptation_runtime_seconds": adaptation_time, "plot_runtime_seconds": plot_time,
                     "cfd_runtime_seconds": cfd_time, "total_runtime_seconds": step_time,

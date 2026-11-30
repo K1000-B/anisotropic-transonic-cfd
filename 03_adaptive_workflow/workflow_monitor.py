@@ -840,6 +840,14 @@ class LiveDashboard:
             cfl = display_number(latest("cfl_avg"), ".4g")
             if cfl == "—" and (latest("cfl_min") or latest("cfl_max")):
                 cfl = f"{display_number(latest('cfl_min'), '.4g')}–{display_number(latest('cfl_max'), '.4g')}"
+            status = CFD_STATUS.get(state.get("cfd_status"), "Awaiting CFD")
+            strategy = state.get("initialization_strategy")
+            if strategy in {"warm restart", "cold start"}:
+                status += f" · {strategy.capitalize()}"
+            if state.get("transfer_seconds") is not None:
+                status += f"\nTransfer {display_number(state['transfer_seconds'], '.2f')} s"
+            elif state.get("transfer_status") in {"running", "failed"}:
+                status += f"\nTransfer {state['transfer_status']}"
             values = (
                 f"Iterations  {iteration_count(latest('iteration'), limit)}",
                 f"CFL  {cfl}",
@@ -847,7 +855,7 @@ class LiveDashboard:
                 f"Residuals  ρ {display_number(latest('density'), '.2f')}    ρu {display_number(latest('momentum_x'), '.2f')}\n"
                 f"                   ρv {display_number(latest('momentum_y'), '.2f')}    ρE {display_number(latest('energy'), '.2f')}",
                 f"{chosen_moment[0]}  {display_number(chosen_moment[1], '.5g')}",
-                CFD_STATUS.get(state.get("cfd_status"), "Awaiting CFD"),
+                status,
             )
             self.warning.set_text("")
             threshold = number(config_value(config, "CONV_RESIDUAL_MINVAL")) \
