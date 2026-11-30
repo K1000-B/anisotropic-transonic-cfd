@@ -8,7 +8,7 @@ The branch includes steady Euler warm-start transfer, optional relocation of ada
 
 With relocation enabled, the second retained cycle retains two of the eight formerly unresolved marked-edge defects and still stops by stagnation at pass 14. The first retained cycle and matched Mach input retain interior convergence at pass 10. The original polygonal geometry and marker components are preserved. The metric-variation investigation retained the bounded optimal metric unchanged. [Numerical verification and reproduction](mission-03-verification.md) · [Metric variation](metric-gradation-investigation.md)
 
-Both adapted-mesh host transfers had complete coverage and admissible states. The native same-mesh restart, matched cold/warm solver comparison and bounded multi-cycle warm workflow remain pending because automatic approval review rejected the SU2 launch under the earlier debugging restriction. The existing cold workflow archive was audited separately. [Transfer and SU2 contract](euler-warm-restart.md)
+The final native qualification completed tests A through D using SU2 8.5.0 on four MPI ranks. Same-mesh and adapted-mesh restart consumption were verified numerically. Both matched 600-iteration cases reached the limit. The two-cycle workflow in `run_010` completed with one cold and two warm solves. The independent audit confirmed the predecessor mesh and solution associations, admissibility, permanent boundary geometry and monitoring outputs. No runtime code correction was required. The final rerun of the host test suite is deferred at the user's request. [Runtime evidence and resumption checkpoint](mission-03-verification.md#resumption-checkpoint) · [Transfer and SU2 contract](euler-warm-restart.md)
 
 ## Second refactoring, Mission 02 bis
 

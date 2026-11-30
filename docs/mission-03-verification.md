@@ -1,12 +1,12 @@
 # Second refactoring, Mission 03 verification
 
-The Mission 02 bis reference is `49c2085` on `refactor/mesh-adaptation-v2`. The initial worktree was clean and its 56 host tests passed. The implementation covers host Euler transfer, workflow configuration, segment-constrained boundary motion, persistent diagnostics and a separate metric-variation investigation. The final host suite passed all 69 tests. Native warm-restart qualification remains pending. The automatic approval review rejected the requested four-rank SU2 launch under the earlier debugging restriction recorded in `AGENTS.md`. All solver histories used here come from retained cold runs. No existing output was overwritten.
+The Mission 02 bis reference is `49c2085` on `refactor/mesh-adaptation-v2`. The initial worktree was clean and its 56 host tests passed. The implementation covers host Euler transfer, workflow configuration, segment-constrained boundary motion, persistent diagnostics and a separate metric-variation investigation. The user subsequently authorized four-rank SU2 runs for final runtime qualification and confirmed that the earlier debugging restriction was session-specific. All qualification outputs use fresh ignored directories.
 
 ## Host Euler transfer
 
 The analytical cases verify constant and affine preservation to an absolute tolerance of 4 × 10⁻¹⁵, exact source vertex recovery, source-edge evaluation, the original non-affine diagonal, equal counts on different meshes, a marked hole, exterior-point rejection, pressure and density checks, P1 integral diagnostics, zero normalization scale and ASCII field order. Mocked workflow tests verify that the baseline stays cold and each adapted solve receives a restart from the preceding verified mesh and solution pair.
 
-The retained `run_007` configuration matches the tracked physical configuration byte for byte. It uses steady Euler, ideal-gas gamma 1.4, Mach 0.76, incidence 2.88°, CFL 10 and four MPI ranks. All three retained CFD solves were iteration-limited at 600 iterations. The host transfer reuses their results. Its output and the numerical history of a new solver run have yet to be compared.
+The retained `run_007` configuration matches the tracked physical configuration byte for byte. It uses steady Euler, ideal-gas gamma 1.4, Mach 0.76, incidence 2.88°, CFL 10 and four MPI ranks. All three retained CFD solves were iteration-limited at 600 iterations. The host transfer reuses their results.
 
 | Source → target nodes | Unsupported | Target min density / pressure | Relative integral errors, density / x-momentum / y-momentum / energy | Search / interpolation / serialization / total (s) | Peak process RSS (MiB) |
 | --- | ---: | --- | --- | --- | ---: |
@@ -15,6 +15,57 @@ The retained `run_007` configuration matches the tracked physical configuration 
 | 20,599 → 34,837 | 0 | 0.56246 / 0.44767 | 2.32e-9 / 4.37e-8 / 1.84e-6 / 1.25e-8 | 0.058 / 1.195 / 0.197 / 1.797 | 87.33 |
 
 Absolute integral changes on the two adapted meshes were `(3.51e-6, 2.72e-4, 1.14e-4, 8.36e-5)` and `(4.24e-6, 7.16e-5, 1.46e-4, 6.62e-5)` respectively in the solver's reference units integrated over the computational coordinates. The transfer is a positive nodal P1 interpolation. The measured integral discrepancy depends on the field and remesh. Timing includes reading and validation and was measured once per pair in fresh host processes.
+
+## Native ASCII restart on the same and adapted meshes
+
+The tests ran the installed SU2 8.5.0 Harrier executable in `su2-docker` with four MPI ranks and one OpenMP thread per rank. The warm logs contain `Read flow solution from: solution_flow.`, and the performance summaries confirm four cores. Each solver reported success and generated a validated restart, VTU and iteration history. Each pair used one inner iteration to expose the effect of the initialization.
+
+| Test | Source → target nodes | Warm output versus injected state, nodal RMS (density / x-momentum / y-momentum / energy) | Warm versus cold output, nodal RMS | First CL, warm / cold |
+| --- | --- | --- | --- | --- |
+| A, same mesh | 7,129 → 7,129 | 0.002069 / 0.002053 / 0.002228 / 0.006572 | 0.177110 / 0.106221 / 0.107570 / 0.466959 | 0.531454 / 0.284152 |
+| B, adapted mesh | 7,129 → 20,599 | 0.001324 / 0.001672 / 0.001802 / 0.004349 | 0.100557 / 0.068771 / 0.077748 / 0.264636 | 0.532922 / 0.284367 |
+
+Test A recovered the source conservative arrays exactly after serialization and rereading. Test B covered all target points. In both tests the injected restart contained the exact target coordinates in sequential global ID order. SU2's warm output retained that order, and the largest coordinate discrepancy was 5.33 × 10⁻¹⁵. Reconstructing pressure and Mach from the four conservative components reproduced each SU2 output column to within 1.34 × 10⁻¹⁵. The minimum density and pressure after the test B warm iteration were 0.59435 and 0.48406 in solver reference units. Both histories reported zero nonphysical points. The proximity to the injected state and the differences from the cold output provide numerical evidence of restart consumption.
+
+## Controlled cold and warm comparison on one adapted mesh
+
+Test C reused the byte-identical 20,599-node target mesh from test B. The retained solve configurations differ only in `RESTART_SOL`. Both used the same 600-iteration cap, CFL 10, four ranks, and the configured MUSCL ramp from inner iterations 100 to 500. SU2 logs report the same convergence threshold of −8 for all four listed log₁₀ RMS residuals and the same convergence-monitoring start at iteration 500. Both solves reached the cap.
+
+| Start | Inner iteration | Log₁₀ RMS (density / x-momentum / y-momentum / energy) | CL / CD / CMz |
+| --- | ---: | --- | --- |
+| Cold | 0 | −4.036 / −4.187 / −4.599 / −3.445 | 0.284367 / 0.125545 / 0.078704 |
+| Warm | 0 | −4.560 / −4.470 / −4.435 / −3.970 | 0.532922 / 0.032184 / 0.013373 |
+| Cold | 99 | −4.536 / −4.670 / −4.721 / −4.038 | 0.244380 / 0.038983 / 0.038422 |
+| Warm | 99 | −5.650 / −5.633 / −5.998 / −5.205 | 0.564062 / 0.041613 / 0.027798 |
+| Cold | 299 | −5.216 / −5.308 / −5.376 / −4.731 | 0.510207 / 0.030747 / 0.012886 |
+| Warm | 299 | −6.139 / −6.076 / −6.466 / −5.705 | 0.565793 / 0.036738 / 0.022346 |
+| Cold | 599 | −5.808 / −5.719 / −5.858 / −5.237 | 0.546737 / 0.027897 / 0.010502 |
+| Warm | 599 | −5.896 / −5.861 / −5.884 / −5.304 | 0.575192 / 0.029897 / 0.017249 |
+
+Across the last 100 iterations, the warm CL, CD and CMz ranges were 0.002311, 0.000159 and 0.000456. The corresponding cold ranges were 0.003062, 0.000306 and 0.004719. The final warm minus cold coefficients were +0.028455, +0.002000 and +0.006747. The nodal RMS differences in the final conservative states were 0.02578, 0.002675, 0.001963 and 0.06719 respectively. The maximum absolute component differences were 0.41950, 0.06039, 0.04078 and 1.10371. The residuals and the differing final states limit this comparison to the prescribed iteration budget.
+
+| Start | Host transfer (s) | Of which serialization (s) | CFD runner elapsed (s) | Transfer + CFD runner elapsed (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Cold | 0 | 0 | 20.242 | 20.242 |
+| Warm | 1.323 | 0.335 | 22.345 | 23.668 |
+
+The CFD runner timing includes Docker lifecycle overhead. SU2 itself reported 16.37 s cold and 18.27 s warm. These are single-run timings on an emulated container. The measured warm case cost more at the shared iteration cap. Neither run established an iteration count or elapsed time to convergence.
+
+## Two-cycle warm workflow
+
+Test D completed in the Euler case's `results/run_010`. The bounded schedule reused the retained 600-iteration limits and 20,000- and 35,000-node budgets, with warm restart and boundary relocation enabled. All three SU2 logs report successful execution on four ranks, and all three solves reached the iteration limit. The logs identify freestream initialization for the baseline and the transferred `solution_flow` file for both adapted solves.
+
+| Stage | Nodes | Remeshing outcome | Host transfer (s) | Serialization (s) | CFD runner (s) | Output min density / pressure | Final CL / CD / CMz |
+| --- | ---: | --- | ---: | ---: | ---: | --- | --- |
+| Baseline cold | 7,129 | Baseline | 0 | 0 | 12.388 | 0.59412 / 0.48381 | 0.531784 / 0.030780 / 0.013357 |
+| Cycle 1 warm | 20,622 | Interior convergence, pass 10 | 0.974 | 0.125 | 21.226 | 0.55670 / 0.43977 | 0.575430 / 0.029965 / 0.017118 |
+| Cycle 2 warm | 34,814 | Stagnation, pass 16 | 1.938 | 0.206 | 30.893 | 0.55467 / 0.43873 | 0.584979 / 0.031630 / 0.020931 |
+
+Total workflow elapsed time was 240.257 s, including 64.507 s in CFD runners and 150.155 s in the remeshing phases. Both transfers covered every target vertex. An independent audit matched each recorded source mesh and restart path to the preceding completed solve. It also matched each adaptation input archive's coordinates, triangles, boundary connectivity, markers and extracted Mach to that predecessor. Target restart IDs and coordinates agreed exactly with their target meshes. All three solver outputs were admissible and all histories recorded zero nonphysical points. The first remesh had zero unresolved marked edges. The second had one and retained the stagnation outcome.
+
+Independent SU2 mesh rereads recovered all 606 permanent vertices, both marked components (`airfoil` and `farfield`), the original Euler characteristic and zero measured relative area change. Both remesher histories start at pass zero. The progress record closes with two completed cycles. The automatic headless exporter generated 27 report files, and replay of the two dashboard tabs against the actual run checked the three-plot layouts, warm-start label, transfer timing and remeshing population. Artifacts are in the run's `monitoring/` directory and `runs/mission-03-runtime/`.
+
+No runtime compatibility correction was required for tests A through D. The measured residuals and mesh outcomes do not establish iterative convergence of the CFD or spatial convergence of the adapted sequence.
 
 ## Remeshing and baseline geometry
 
@@ -113,20 +164,56 @@ Run the host-only transfer using the same qualification driver. Swap the last me
   "$kept/cycle_01/subiter_01/mesh.su2" "$work/host-transfer" --transfer-only
 ```
 
-For the pending native solver qualification, first compare one warm and one cold iteration on the same baseline. Then compare cold and warm on the retained adapted mesh using the same iteration cap and four MPI ranks. The native commands below require permission to execute SU2. Each solve has a fresh directory inside the existing bind mount. The comparison retains initial and final histories, the state difference, solver timing and its convergence status.
+The native qualification used the commands below in order. Choose a fresh value of `runtime` to repeat them. Each solver writes into its own directory under the existing bind mount. Tests A and B use one warm and one cold iteration, and test C uses 600 of each. The comparison retains full histories, state differences, timings and convergence statuses.
 
 ```bash
+runtime=runs/mission-03-runtime
 "$py" -B tests/qualify_euler_restart.py "$kept/reference_config.cfg" \
   "$kept/baseline/mesh.su2" "$kept/baseline/restart_flow.csv" \
-  "$kept/baseline/mesh.su2" runs/mission-03-same-mesh --iterations 1
+  "$kept/baseline/mesh.su2" "$runtime/test-a" --iterations 1
 "$py" -B tests/qualify_euler_restart.py "$kept/reference_config.cfg" \
   "$kept/baseline/mesh.su2" "$kept/baseline/restart_flow.csv" \
-  "$kept/cycle_01/subiter_01/mesh.su2" runs/mission-03-adapted-mesh --iterations 600
+  "$kept/cycle_01/subiter_01/mesh.su2" "$runtime/test-b" --iterations 1
+"$py" -B tests/qualify_euler_restart.py "$kept/reference_config.cfg" \
+  "$kept/baseline/mesh.su2" "$kept/baseline/restart_flow.csv" \
+  "$kept/cycle_01/subiter_01/mesh.su2" "$runtime/test-c" --iterations 600
 
-cp "$kept/adaptation.cfg" "$work/bounded.cfg"
-printf '\nWARM_RESTART = YES\nBOUNDARY_RELOCATION = YES\n' >> "$work/bounded.cfg"
-"$py" -B 03_adaptive_workflow/adaptive_workflow.py --no-monitor \
-  "$case_dir/baseline.su2" "$case_dir/config.cfg" "$work/bounded.cfg"
+(
+  set -o noclobber
+  cat "$kept/adaptation.cfg"
+  printf '\nWARM_RESTART = YES\nBOUNDARY_RELOCATION = YES\n'
+) > "$runtime/bounded.cfg"
+mkdir -p "$runtime/matplotlib"
+(
+  set -o noclobber
+  MPLCONFIGDIR="$runtime/matplotlib" MPLBACKEND=Agg \
+    "$py" -B 03_adaptive_workflow/adaptive_workflow.py --no-monitor \
+    "$case_dir/baseline.su2" "$case_dir/config.cfg" "$runtime/bounded.cfg" \
+    > "$runtime/test-d.log" 2>&1
+)
 ```
 
-After qualifying the individual pair, the bounded configuration uses two cycles of one adaptation and caps all three solves at 600 iterations. Set `WARM_RESTART = NO` in a separate config for a cold workflow comparison with the same remeshing policy. Use `--monitor` for the existing two-tab GUI. Convergence speedup requires converged comparable histories and includes time spent transferring the solution.
+Test D uses two cycles of one adaptation and caps the three solves at 600 iterations. The workflow prints its new run directory. To audit the recorded geometry and inspect the automatically generated figures, substitute that directory below.
+
+```bash
+run="$case_dir/results/run_010"
+"$py" -B tests/audit_boundary_workflow.py "$run"
+find "$run/monitoring" -type f
+```
+
+Convergence speedup requires converged comparable histories and includes time spent transferring the solution.
+
+## Resumption checkpoint
+
+Tests A through D and the independent workflow audit are complete. Keep their results in place. The isolated native evidence is under `runs/mission-03-runtime/test-{a,b,c}/`. Test D is under the Euler case's `results/run_010/`; `runs/mission-03-runtime/workflow-audit.json` records the detailed cross-checks. No further SU2 execution is needed for the bounded qualification.
+
+The final host-suite rerun was deferred at the user's request. The preceding implementation suite passed 69 tests. From the repository root, verify the interpreter and run the suite before marking the final qualification complete:
+
+```bash
+py=.PROJECT_CFDvenv/bin/python
+"$py" -B -c 'from pathlib import Path; import sys; p=Path(".PROJECT_CFDvenv").absolute(); assert Path(sys.prefix)==p and Path(sys.executable).parent==p/"bin"; print(sys.executable)' &&
+MPLBACKEND=Agg MPLCONFIGDIR="$PWD/runs/mission-03-runtime/matplotlib" \
+  "$py" -B -m unittest discover -s tests -v
+```
+
+Record the actual test count here and in the project status, check the working tree and commit the final verification locally. Production convergence and physical validation remain separate questions.

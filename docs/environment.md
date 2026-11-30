@@ -75,7 +75,7 @@ Machine-specific absolute paths and application locations are recorded only in i
 
 The project and README appear as `1001:1001` inside Docker, with directory mode 755 and README mode 644. Host/container README checksums matched. A host-created temporary marker was read in Docker and a container-created marker was read on the host; both and their temporary directory were removed. This proves current project read/write access, not every future file's permissions. No ownership changes were made.
 
-Do not execute the macOS venv inside Linux or load Linux wrapper libraries into host Python. Exchange files between runtimes. Actual mesh, solution and restart compatibility remains untested: no format round trip was performed.
+Do not execute the macOS venv inside Linux or load Linux wrapper libraries into host Python. Exchange files between runtimes. The historical mount probe used small diagnostic files. The second refactoring's final Mission 03 tests exercised the same bind mount with actual SU2 meshes, ASCII restarts and solver histories.
 
 ## SU2, MPI and wrapper
 
@@ -116,8 +116,12 @@ Future workflows will invoke native parametric `.geo` programs with the verified
 
 `paraview` is on PATH. `pvpython` and `pvbatch` are absent from PATH but present in the application's `Contents/bin`; both returned 6.1.1 and ran a temporary script importing `paraview.simple`, reporting Python 3.12.7 on ARM64. No pipeline, rendering or dataset loading was requested; `--dr` skipped user application settings. Use these executables via local `PARAVIEW_BIN`, not project-venv imports. See the [official batch scripting guide](https://docs.paraview.org/en/v6.1.1/Tutorials/SelfDirectedTutorial/batchPythonScripting.html).
 
+## Final runtime qualification of the second refactoring
+
+The existing `su2-docker` image ran SU2 8.5.0 Harrier under the retained non-interactive launch contract, with four MPI ranks and one OpenMP thread per rank. Native SU2 consumed ASCII warm restarts on both the baseline and adapted Euler meshes. The result files and numerical histories were checked on the host with the designated project venv. The qualification used the existing executable, interpreter, dependencies and bind mount. [Runtime evidence and exact commands](mission-03-verification.md)
+
 ## Remaining limitations
 
-Runtime basics and mount interoperability passed; production CFD, restart handling, format interoperability, numerical correctness, ParaView rendering and parallel visualization remain untested. Python 3.14 support of future dependencies is unproven. Emulation, VM resources and shared memory may constrain future cases; no resource change or rebuild is warranted yet. Determine whether high-level SU2 tools are actually needed before proposing a container change.
+The bounded Euler qualification establishes the native CLI restart path. Production-scale CFD, wrapper-driven CFD, ParaView rendering and parallel visualization remain outside that evidence. Python 3.14 support of future dependencies is unproven. Emulation, VM resources and shared memory may constrain larger cases.
 
 Docker socket and ParaView MPI/socket checks required execution outside the sandbox. Automatic approval initially rejected Docker start; explicit user confirmation resolved it. Future sessions must respect their own permissions. Continuity remains repository files and Git; no global Codex setting, custom skill, hook or scheduled task was changed.

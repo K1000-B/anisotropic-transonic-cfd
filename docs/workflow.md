@@ -14,7 +14,7 @@ Numbered directories are scientific stages, not Python package names. Mission 03
 
 Keep dependencies directed: numerical mesh/adaptation code must not import Euler/RANS cases or orchestration; orchestration calls reusable components; cases provide data/configuration; analysis consumes outputs. Share geometry by referencing its authoritative `.geo` definition. ParaView scripts use its application interpreter; host numerical code uses the designated project venv. The solve/extract/adapt pipeline is implemented; [project status](project-status.md) owns subsequent execution evidence and its limits.
 
-### Implemented execution contract (complete integration pending)
+### Implemented execution contract
 
 ```text
 Initial SU2 mesh + Reference CFD configuration + Adaptation configuration
@@ -64,6 +64,8 @@ The second refactoring's Mission 01 adds pass-level and marker histories and a s
 During the initial workflow implementation mission, work was limited to static source review. Preserve the existing LaTeX theory and local abandonment archive.
 
 The user subsequently authorized tests and initially CFD for the source-domain failure, then explicitly deferred SU2 execution. That debugging session was limited to host regressions, remeshing and mesh verification. The later performance rewrite and its qualification evidence are documented in [the benchmark report](remesher-benchmark.md). `tests/test_metric_field.py` contains self-contained analytical domains, not experimental or user-case data; execute standard-library unittest discovery only after verifying the interpreter identity as documented in `environment.md`. Generated debugging results and detailed manifests/logs remain under the case's ignored `results/`. Reused baseline artifacts must be identified as reused, never as a new solver run.
+
+The user explicitly authorized four-rank SU2 execution for the second refactoring's final Mission 03. Bounded native restart probes and matched cold and warm solves use different fresh directories under `runs/`. The adaptive qualification uses the Euler case's own result namespace. [Runtime qualification](mission-03-verification.md)
 
 ## Git and GitHub
 
