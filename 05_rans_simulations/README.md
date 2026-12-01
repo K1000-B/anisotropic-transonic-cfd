@@ -24,13 +24,24 @@ Future evidence must include achieved wall resolution, iterative convergence, ta
 
 ## Standalone Euler-to-RANS mesher
 
-[generate_rans_mesh.m](RANS_Mesher/generate_rans_mesh.m) and [boundary_layer.cfg](RANS_Mesher/boundary_layer.cfg) run in base MATLAB independently of the adaptive workflow. The input is a single-zone triangular SU2 mesh with a closed `airfoil` marker. The program rebuilds the wall from its polygon, retaining every change in direction and redistributing nodes on the straight segments. All lengths are in input mesh units.
+[generate_rans_mesh.m](RANS_Mesher/generate_rans_mesh.m) and [boundary_layer.cfg](RANS_Mesher/boundary_layer.cfg) run in base MATLAB independently of the adaptive workflow. The input is a single-zone triangular SU2 mesh with a closed `airfoil` marker. All lengths are in input mesh units.
+
+The original Euler wall edges determine the local tangential spacing. Every original `airfoil` node remains at its exact coordinates, including collinear subdivisions. Geometric shock refinement can add nodes inside an original edge, with the local Euler edge length used as the buffer around each shock footprint. The normal layer heights still follow the boundary-layer settings. Older configurations containing `WALL_SIZE` produce a warning and use the mesh-derived spacing.
+
+MATLAB R2026a Update 3 verified exact wall anchor preservation for a synthetic unevenly subdivided octagon. With shock refinement disabled, the 24 source wall edges were reproduced exactly. Adding an obsolete `WALL_SIZE` setting yielded a byte-identical mesh. Two runs with geometric shock refinement on the local NACA0012 Euler mesh retained all 1,536 wall nodes and subdivided the following source edges:
+
+| Layers | First height | Cavity scales | Split wall edges | Added wall nodes | Retained Euler triangles |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 38 | 8.48e-6 | 1.5, 2 | 103 | 729 | 56,985 |
+| 70 | 1e-5 | 1.5, 3 | 104 | 1,254 | 51,609 |
+
+Both runs used a growth ratio of `1.1`. Independent SU2 rereads verified that the new wall edges partition the original segments and that the exterior triangles keep their ordered connectivity and coordinates. The median wall-edge length ratio relative to its source segment was 1 in both runs. The minima within refined segments were 0.00431 and 0.00293, respectively.
 
 `CAVITY_SCALE_X` and `CAVITY_SCALE_Y` multiply the half-spans of the wall's bounding box in its principal-axis frame to set the semi-axes of a centered ellipse. Its perimeter is sampled with 512 segments. This keeps the prescribed longitudinal and transverse extents and gives a rounded margin around the sharp ends of the profile. The discrete interface lies inside this perimeter because triangles that touch or cross it are kept. Both limits must strictly enclose the outer boundary-layer front. The program checks the limits before allocating the layer cells and reports crossed limits and the largest measured vertex overruns. A failed check leaves any existing output intact.
 
 ### Fixed-cavity verification
 
-MATLAB R2026a Update 3 exported a hybrid mesh from the local NACA0012 Euler mesh (102,860 triangles) with 70 layers, `BL_FIRST_HEIGHT = 1e-5`, `BL_GROWTH_RATIO = 1.1` and a nominal thickness of `0.078874696`. With scales `1.5` and `3`, the ellipse has semi-axes of approximately `0.75` and `0.18002`. The output contains 151,810 quadrangles and retains 51,609 original triangles. An independent reread matched the geometry and ordered connectivity of all triangles intersecting or outside the prescribed perimeter, and recovered the original wall polygon and farfield marker. The first triangle strip achieved the target height, with a median triangle-to-quad area ratio of 0.50. Constrained triangulation filled the remaining gap.
+MATLAB R2026a Update 3 exported a hybrid mesh from the local NACA0012 Euler mesh (102,860 triangles) with 70 layers, `BL_FIRST_HEIGHT = 1e-5`, `BL_GROWTH_RATIO = 1.1` and a nominal thickness of `0.078874696`. With scales `1.5` and `3`, the ellipse has semi-axes of approximately `0.75` and `0.18002`. The original elliptical-cavity run (`16b55c3`, with prescribed wall spacing) produced 151,810 quadrangles and retained 51,609 original triangles. An independent reread matched the geometry and ordered connectivity of all triangles intersecting or outside the prescribed perimeter, and recovered the original wall polygon and farfield marker. The first triangle strip achieved the target height, with a median triangle-to-quad area ratio of 0.50. Constrained triangulation filled the remaining gap.
 
 The former scaled-profile cavity (`050cfeb`) rejected that 70-layer schedule. The last front overran the requested polygon by up to `0.0150665` and the discrete interface by up to `0.0194794`. The elliptical perimeter removes 1,906 triangles from the former exterior and restores 1,151 others to it, for a net decrease of 755 retained triangles. The thinner schedules below fit the former perimeter:
 
@@ -41,7 +52,7 @@ The former scaled-profile cavity (`050cfeb`) rejected that 70-layer schedule. Th
 
 Synthetic octagonal tests on the elliptical cavity covered a valid annulus, failure at the discrete interface alone and failure at both limits. No viscous solve or physical validation was performed.
 
-To reproduce the elliptical-cavity run, copy the configuration and set `BL_N_LAYERS = 70`, `CAVITY_SCALE_X = 1.5`, `CAVITY_SCALE_Y = 3`, `WALL_SIZE = 0.002` and `PLOT_MESH = NO`. Keep `BL_FIRST_HEIGHT = 1e-5`, `BL_GROWTH_RATIO = 1.1` and `BL_THICKNESS = AUTO`. From the repository root in MATLAB:
+To run the 70-layer schedule with mesh-derived wall spacing, copy the configuration and set `BL_N_LAYERS = 70`, `CAVITY_SCALE_X = 1.5`, `CAVITY_SCALE_Y = 3` and `PLOT_MESH = NO`. Keep `BL_FIRST_HEIGHT = 1e-5`, `BL_GROWTH_RATIO = 1.1` and `BL_THICKNESS = AUTO`. From the repository root in MATLAB:
 
 ```matlab
 addpath(fullfile('05_rans_simulations', 'RANS_Mesher'));

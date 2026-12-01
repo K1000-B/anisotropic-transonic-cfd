@@ -36,10 +36,11 @@ wallIDs = orderedLoop(R.Markers(wallMarker).edges);
 originalWall = R.P(wallIDs,:);
 if signedArea(originalWall)<0, wallIDs=flipud(wallIDs); originalWall=flipud(originalWall); end
 checkSimple(originalWall,tol,'Original airfoil');
-V = simplifyWall(originalWall,tol);
+[V,wallCorners] = simplifyWall(originalWall,tol);
 G = curve(V);
 assert(all(nearestCurve(originalWall,G)<=8*tol),'Collinear simplification changed the original wall.');
 G.tol = tol;
+G.source = sourceWall(G,originalWall,wallCorners);
 G.chordFrame = chordFrame(G);
 G.chord = G.chordFrame.length;
 CavityCurve = cavityCurve(G,C);
@@ -120,7 +121,8 @@ assert(isequal(HybridMesh.Points(oldToNew(unique(R.T(~removed,:))),:),R.P(unique
 writeSU2(outputFile,HybridMesh);
 Diagnostics=struct('OriginalNodes',size(R.P,1),'OriginalTriangles',size(R.T,1), ...
     'PreservedTriangles',nnz(~removed),'RemovedTriangles',nnz(removed), ...
-    'PreservedFraction',nnz(~removed)/size(R.T,1),'WallNodes',numel(wallNew), ...
+    'PreservedFraction',nnz(~removed)/size(R.T,1), ...
+    'OriginalWallNodes',size(originalWall,1),'WallNodes',numel(wallNew), ...
     'BoundaryLayerQuads',size(Q,1),'BoundaryLayerThickness',C.BL_THICKNESS, ...
     'LastLayerHeight',C.heights(end),'ShockTriangles',nnz(F.shock), ...
     'ShockComponents',F.shockComponents,'TransitionTriangles',size(TT,1), ...
@@ -132,7 +134,9 @@ say(C,'\n--- MESH SUMMARY ---');
 say(C,'Original triangles   : %d',Diagnostics.OriginalTriangles);
 say(C,'Preserved triangles  : %d (%.2f%%)',Diagnostics.PreservedTriangles,100*Diagnostics.PreservedFraction);
 say(C,'Detected shock cells : %d (%d components)',nnz(F.shock),F.shockComponents);
-say(C,'Wall nodes / BL quads: %d / %d',Diagnostics.WallNodes,size(Q,1));
+say(C,'Wall nodes           : %d original, %d added',Diagnostics.OriginalWallNodes, ...
+    Diagnostics.WallNodes-Diagnostics.OriginalWallNodes);
+say(C,'BL quads             : %d',size(Q,1));
 say(C,'BL thickness / h_N   : %.8g / %.8g',C.BL_THICKNESS,C.heights(end));
 say(C,'Transition fronts    : %d (%s)',transInfo.Fronts,transInfo.StopReason);
 say(C,'Full first-height strip: %d (height ratio %.3g)',transInfo.FirstHeightAchieved,transInfo.MinFirstHeightRatio);
@@ -149,16 +153,22 @@ function C=readConfig(file)
 raw=splitlines(string(fileread(file)));
 C=struct();
 keys={'BL_FIRST_HEIGHT','BL_GROWTH_RATIO','BL_THICKNESS','BL_N_LAYERS', ...
-    'BL_FAN_ENABLE','BL_FAN_SIZE','BL_FAN_ANGLE','WALL_SIZE','SHOCK_REFINEMENT', ...
+    'BL_FAN_ENABLE','BL_FAN_SIZE','BL_FAN_ANGLE','SHOCK_REFINEMENT', ...
     'SHOCK_MIN_ANISOTROPY','SHOCK_MIN_NORMAL_EXTENT','CAVITY_SCALE_X','CAVITY_SCALE_Y', ...
     'TRANSITION_GROWTH_RATIO','PLOT_MESH','VERBOSE'};
 flags={'BL_FAN_ENABLE','SHOCK_REFINEMENT','PLOT_MESH','VERBOSE'};
+legacyWallSize=false;
 for i=1:numel(raw)
     line=strtrim(regexprep(char(raw(i)),'%.*$',''));
     if isempty(line),continue;end
     t=regexp(line,'^([A-Z_]+)\s*=\s*(\S+)\s*$','tokens','once');
     assert(~isempty(t),'Invalid configuration line %d.',i);
     k=t{1}; val=t{2};
+    if strcmp(k,'WALL_SIZE')
+        assert(~legacyWallSize,'Duplicate parameter: WALL_SIZE.');
+        legacyWallSize=true;
+        continue;
+    end
     assert(ismember(k,keys)&&~isfield(C,k),'Unknown or duplicate parameter: %s.',k);
     if ismember(k,flags)
         assert(ismember(upper(val),{'YES','NO'}),'Expected YES/NO: %s.',k); C.(k)=strcmpi(val,'YES');
@@ -166,6 +176,9 @@ for i=1:numel(raw)
     else
         C.(k)=str2double(val); assert(isfinite(C.(k)),'Invalid numeric value: %s.',k);
     end
+end
+if legacyWallSize
+    warning('HybridMesh:LegacyWallSize','WALL_SIZE is obsolete and ignored. Wall spacing comes from the Euler airfoil edges.');
 end
 assert(all(isfield(C,keys)),'Configuration is missing required parameters.');
 x=[C.BL_FIRST_HEIGHT C.BL_GROWTH_RATIO C.BL_THICKNESS C.BL_N_LAYERS];
@@ -199,7 +212,7 @@ assert(abs(C.distances(end)-x(3))<=1e-8*max(x(3),realmin),'Inconsistent BL geome
 C.BL_FIRST_HEIGHT=x(1); C.BL_GROWTH_RATIO=x(2); C.BL_THICKNESS=C.distances(end); C.BL_N_LAYERS=x(4);
 assert(C.BL_FAN_SIZE>=2&&mod(C.BL_FAN_SIZE,2)==0,'BL_FAN_SIZE must be a positive even integer.');
 assert(C.BL_FAN_ANGLE>0&&C.BL_FAN_ANGLE<180,'BL_FAN_ANGLE must be in (0,180) degrees.');
-assert(C.WALL_SIZE>0&&C.SHOCK_MIN_ANISOTROPY>1&&C.SHOCK_MIN_NORMAL_EXTENT>0,'Invalid wall or shock settings.');
+assert(C.SHOCK_MIN_ANISOTROPY>1&&C.SHOCK_MIN_NORMAL_EXTENT>0,'Invalid shock settings.');
 assert(C.CAVITY_SCALE_X>1&&C.CAVITY_SCALE_Y>1&&C.TRANSITION_GROWTH_RATIO>1,'Invalid cavity or transition growth.');
 end
 function y=layerSum(r,n)
@@ -297,8 +310,9 @@ for i=2:n
 end
 assert(numel(unique(L))==n&&A(L(end),L(1))~=0,'Multiple or open contour components.'); L=ids(L);
 end
-function V=simplifyWall(V,tol)
+function [V,retained]=simplifyWall(V,tol)
 % Remove only points on the same straight segment, to roundoff precision.
+retained=(1:size(V,1))';
 changed=true;
 while changed
     n=size(V,1);assert(n>=3,'Degenerate wall polygon.');
@@ -308,13 +322,27 @@ while changed
     del=abs(cross2(a,b))<=tol.*vecnorm(a+b,2,2)&sum(a.*b,2)>0;
     assert(all(la>tol&lb>tol),'Coincident wall nodes.');
     if all(del),error('Degenerate collinear wall.');end
-    changed=any(del); V(del,:)=[];
+    changed=any(del); V(del,:)=[]; retained(del)=[];
 end
 end
 function G=curve(V)
 G.V=V;G.next=V([2:end 1],:); G.D=G.next-V;G.len=vecnorm(G.D,2,2);
 assert(all(G.len>0),'Zero-length curve segment.');
 G.t=G.D./G.len;G.n=[G.t(:,2),-G.t(:,1)];G.s=[0;cumsum(G.len)];G.L=G.s(end);
+end
+function S=sourceWall(G,wall,corners)
+% Keep the exact Euler subdivisions, using the simplified curve's arc coordinate.
+n=size(wall,1);
+first=corners(1);
+P=wall([first:n 1:first-1],:);
+corners=corners-first+1;
+segment=repelem((1:size(G.V,1))',diff([corners;n+1]));
+offset=sum((P-G.V(segment,:)).*G.t(segment,:),2);
+s=[G.s(segment)+offset;G.L];
+s(corners)=G.s(1:end-1);
+assert(all(diff(s)>G.tol),'Euler wall nodes are unresolved in the simplified arc coordinate.');
+S=struct('P',P,'s',s,'lengths',vecnorm(P([2:end 1],:)-P,2,2), ...
+    'segment',segment,'corners',corners);
 end
 function frame=chordFrame(G)
 % Arc-length weighted PCA, invariant under subdivision of straight edges.
@@ -501,7 +529,8 @@ detS=(2*cross2(B-A,D-A)).^2/3;
 assert(all(detS>0),'Invalid reference metric.');
 M=[c./detS,-b./detS,a./detS];
 F=struct('M',M,'centers',X,'TR',triangulation(T,P),'shock',false(size(T,1),1), ...
-    'shockComponents',0,'wallS',zeros(0,1),'wallH',zeros(0,1),'wallRadius',zeros(0,1));
+    'shockComponents',0,'wallS',zeros(0,1),'wallH',zeros(0,1),'wallRadius',zeros(0,1), ...
+    'sourceWallLength',zeros(0,1));
 if ~C.SHOCK_REFINEMENT,return;end
 % Limit the search to the near-airfoil region and a band beyond the cavity.
 pad=max(2*C.SHOCK_MIN_NORMAL_EXTENT,.1*G.chord);
@@ -525,11 +554,12 @@ dlo=max(0,ds+min(proj,[],2));dhi=ds+max(proj,[],2);
 minD=accumarray(labels,dlo,[],@min);maxD=accumarray(labels,dhi,[],@max);
 accept=(maxD-minD>=C.SHOCK_MIN_NORMAL_EXTENT)&(minD<=C.BL_THICKNESS+C.SHOCK_MIN_NORMAL_EXTENT/2);
 keep=accept(labels);F.shock(J(keep))=true;F.shockComponents=nnz(accept);
-% Project all accepted cells onto the wall. A one-wall-spacing buffer and
+% Project all accepted cells onto the wall. One local Euler wall spacing and
 % the actual tangential footprint prevent isolated narrow samples being lost.
 projT=[sum(va.*ts,2) sum(vb.*ts,2) sum(vc.*ts,2)];
 F.wallS=mod(ss(keep),G.L);F.wallH=hs(keep);
-F.wallRadius=max(abs(projT(keep,:)),[],2)+C.WALL_SIZE;
+F.sourceWallLength=G.source.lengths(discretize(F.wallS,G.source.s));
+F.wallRadius=max(abs(projT(keep,:)),[],2)+F.sourceWallLength;
 F.shockIds=J(keep);F.shockNormalReach=max(abs(proj(keep,:)),[],2);
 say(C,'  Geometric shock candidates: %d cells in %d connected structures.',nnz(F.shock),F.shockComponents);
 end
@@ -546,23 +576,41 @@ id=pointLocation(F.TR,X);valid=~isnan(id);ht=fallback(:,1);hn=fallback(:,2);isSh
 ht(valid)=metricSize(F.M(id(valid),:),t(valid,:));hn(valid)=metricSize(F.M(id(valid),:),n(valid,:));isShock(valid)=F.shock(id(valid));
 end
 function [W,seg,frac,breaks]=discretizeWall(G,F,C)
-% Use a piecewise-linear size envelope in arc length with exact breakpoints.
-% Each noncollinear geometric corner is reinserted explicitly.
-W=zeros(0,2);seg=zeros(0,1);frac=zeros(0,1);breaks=zeros(size(G.V,1),1);
-% Build a periodic set of sample points. Add actual shock footprints, not
-% only a uniform grid (which could miss a narrow shock).
-s=unique([G.s(1:end-1); (0:max(1,ceil(G.L/C.WALL_SIZE))-1)'*G.L/max(1,ceil(G.L/C.WALL_SIZE));F.wallS;mod(F.wallS-F.wallRadius,G.L);mod(F.wallS+F.wallRadius,G.L)]);
-assert(numel(s)<2e6,'Wall size field exceeds the safety point limit.');h=C.WALL_SIZE*ones(size(s));
-for j=1:numel(F.wallS)
-    ds=abs(s-F.wallS(j));ds=min(ds,G.L-ds);hit=ds<=F.wallRadius(j)+G.tol;h(hit)=min(h(hit),F.wallH(j));
+% Keep each Euler node as an anchor. The shock size envelope can split an
+% original edge, so wall discretization can only stay the same or get finer.
+S=G.source;
+W=S.P;seg=S.segment;u=S.s(1:end-1);breaks=S.corners;
+if ~isempty(F.wallS)
+    s=unique([u; F.wallS; mod(F.wallS-F.wallRadius,G.L); mod(F.wallS+F.wallRadius,G.L)]);
+    assert(numel(s)<2e6,'Wall size field exceeds the safety point limit.');
+    h=max(S.lengths)*ones(size(s));
+    for j=1:numel(F.wallS)
+        ds=abs(s-F.wallS(j));ds=min(ds,G.L-ds);
+        hit=ds<=F.wallRadius(j)+G.tol;h(hit)=min(h(hit),F.wallH(j));
+    end
+    h=gradeSizes(s,h,G.L,C.TRANSITION_GROWTH_RATIO);
+    s=[s;G.L];h=[h;h(1)];
+    [~,bounds]=ismember(S.s,s);
+    n=numel(u);positions=cell(n,1);points=cell(n,1);counts=ones(n,1);
+    total=n;
+    for i=1:n
+        indices=bounds(i):bounds(i+1);q=s(indices);
+        span=q(end)-q(1);
+        positions{i}=q(1);
+        points{i}=S.P(i,:);
+        if min(h(indices))>=span-G.tol,continue;end
+        refined=redistribute(q,min(h(indices),span),G.tol);
+        inner=refined(2:end-1);counts(i)=1+numel(inner);total=total+numel(inner);
+        assert(total<2e6,'Requested wall spacing exceeds the safety point limit.');
+        direction=S.P(mod(i,n)+1,:)-S.P(i,:);
+        positions{i}=[q(1);inner];
+        points{i}=[S.P(i,:);S.P(i,:)+((inner-q(1))/span).*direction];
+    end
+    starts=[1;1+cumsum(counts(1:end-1))];
+    W=vertcat(points{:});u=vertcat(positions{:});
+    seg=repelem(S.segment,counts);breaks=starts(S.corners);
 end
-h=gradeSizes(s,h,G.L,C.TRANSITION_GROWTH_RATIO);
-for i=1:size(G.V,1)
-    a=G.s(i);b=G.s(i+1);q=unique([a;s(s>a&s<b);b]);hh=interp1([s;G.L],[h;h(1)],q,'linear');
-    u=redistribute(q,hh,G.tol);u=u(1:end-1);f=(u-a)/(b-a);breaks(i)=size(W,1)+1;
-    W=[W;G.V(i,:)+f.*G.D(i,:)];seg=[seg;repmat(i,numel(f),1)];frac=[frac;f]; %#ok<AGROW>
-    assert(size(W,1)<2e6,'Requested wall spacing exceeds the safety point limit.');
-end
+frac=(u-G.s(seg))./G.len(seg);
 checkWallGeometry(G,W,G.tol);
 end
 function h=gradeSizes(s,h,L,r)
@@ -751,8 +799,8 @@ if any(F.shock)
     J=F.shockIds;X=F.centers(J,:);
     [d,u,~,t,n]=nearestCurve(X,B);
     ht=metricSize(F.M(J,:),t);hn=metricSize(F.M(J,:),n);
-    take=d<=max(F.shockNormalReach,hn)*1.5+C.WALL_SIZE;
-    shockS=mod(u(take),B.L);shockH=ht(take);shockR=max(ht(take)*2,C.WALL_SIZE/2);
+    take=d<=max(F.shockNormalReach,hn)*1.5+F.sourceWallLength;
+    shockS=mod(u(take),B.L);shockH=ht(take);shockR=max(ht(take)*2,F.sourceWallLength(take)/2);
     s=unique([s;shockS;mod(shockS-shockR,B.L);mod(shockS+shockR,B.L)]);
 end
 j=discretize(s,B.s);j(isnan(j))=1;X=evaluateCurve(B,s);
@@ -815,8 +863,8 @@ E=[(1:m)' [2:m 1]';m+(1:n)' m+[2:n 1]'];
 J=unique(R.T(removed,:));J=setdiff(J,fixed);X=R.P(J,:);mask=inRing(X,A,B);
 J=J(mask);X=X(mask,:);
 if ~isempty(X)
-    [da,~,~,ta,na]=nearestCurve(X,GA);db=nearestCurve(X,GB);
-    [ht,hn]=sampleMetric(F,X,ta,na,[C.WALL_SIZE*ones(size(X,1),1),C.heights(end)*ones(size(X,1),1)]);
+    [da,~,edge,ta,na]=nearestCurve(X,GA);db=nearestCurve(X,GB);
+    [ht,hn]=sampleMetric(F,X,ta,na,[GA.len(edge),C.heights(end)*ones(size(X,1),1)]);
     minGap=max(8*G.tol,.08*min(ht,hn));keep=da>minGap&db>minGap;J=J(keep);X=X(keep,:);
 end
 % Add candidate apexes at the first available height if they fit and are
@@ -850,8 +898,8 @@ for pass=0:3
     M=F.M(id(valid),:);detM=max(0,M(:,1).*M(:,3)-M(:,2).^2);
     aa=triAreas(local,t);ratio(valid)=aa(valid).*sqrt(detM)/(sqrt(3)/4);
     cand=center(ratio>4,:);if isempty(cand),break;end
-    [da,~,~,ta,na]=nearestCurve(cand,GA);db=nearestCurve(cand,GB);
-    [ht,hn]=sampleMetric(F,cand,ta,na,[C.WALL_SIZE*ones(size(cand,1),1),C.WALL_SIZE*ones(size(cand,1),1)]);
+    [da,~,edge,ta,na]=nearestCurve(cand,GA);db=nearestCurve(cand,GB);
+    [ht,hn]=sampleMetric(F,cand,ta,na,[GA.len(edge),C.heights(end)*ones(size(cand,1),1)]);
     good=min(da,db)>max(8*G.tol,.12*min(ht,hn));cand=cand(good,:);
     if isempty(cand),break;end
     assert(size(local,1)+size(cand,1)<2e6,'Stitching point count exceeds safety limit.');

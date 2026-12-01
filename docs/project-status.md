@@ -4,7 +4,7 @@ Last updated: 2026-12-01.
 
 ## Standalone RANS mesher
 
-The standalone MATLAB mesher uses an elliptical cavity with rounded ends inside the prescribed chord-frame bounds. The local Euler mesh passed the 70-layer conversion at a growth ratio of 1.1, with exact preservation outside the new cavity verified by rereading the export. [Settings, geometry checks and reproduction](../05_rans_simulations/README.md#fixed-cavity-verification)
+The standalone MATLAB mesher uses an elliptical cavity and derives tangential spacing from the Euler wall edges. On the local Euler mesh, the 38- and 70-layer conversions each preserved all original wall nodes and all triangles outside their prescribed cavities. [Settings, geometry checks and reproduction](../05_rans_simulations/README.md#standalone-euler-to-rans-mesher)
 
 ## Main integration
 
