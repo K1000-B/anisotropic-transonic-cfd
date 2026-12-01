@@ -1,8 +1,62 @@
 # Project status and decisions
 
-Last updated: 2026-11-29.
+Last updated: 2026-12-01.
 
-## Current state
+## Main integration
+
+The `refactor/mesh-adaptation-v2` implementation and current Euler case were merged into `main` with a merge commit. The merge preserves the workflow implementation, case inputs and per-case `results/run_NNN/` convention.
+
+All 78 host tests passed in the designated project environment. The four-path CLI accepted the tracked Euler mesh and configuration files through a simulated Docker preflight. The automated suite exercised cold and warm workflow paths with a simulated solver. Native SU2 execution was not repeated for this merge. [Earlier native qualification](workflow-configuration-verification.md)
+
+## OVH compute branch
+
+The active development case is `04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER`. Its three configuration files and initial triangular mesh record the supplied inputs. The earlier case is reproducible from Git history.
+
+The closed trailing-edge coefficient is a development input. A local headless Gmsh trial emitted degenerate cap warnings and produced no surface elements. The previous finite-thickness geometry regenerated the checked-in Euler mesh byte for byte and is the geometry selected for the compute branch. The standalone MATLAB hybrid RANS mesher and its parameter file are development sources. Its sample input and generated hybrid output are kept locally, and a complete RANS case for the triangular adaptive workflow remains unavailable.
+
+The deployment target is the `ovh-compute` branch. It uses Ubuntu host Python with NumPy, the existing writable Docker bind mount and the existing SU2/OpenMPI container. The Euler case sets eight MPI ranks in its workflow configuration and disables GUI and figure exports by default. Matplotlib is optional for headless figures. Gmsh is optional for mesh regeneration. Server permissions, image behavior and end-to-end execution require OVH verification.
+
+## Final configuration refactoring
+
+The standard Euler workflow now takes the mesh and the three case files `config.cfg`, `adaptation.cfg` and `workflow.cfg`. The existing Euler case keeps its physical configuration, scientific schedule and mesh. The run snapshots all three files and records the resolved execution settings. The previous three-path command remains available during migration. [Inventory, parameter reference and launch command](workflow-configuration.md)
+
+The final host suite passed 78 tests. The legacy/new regression matched the source tensors, operation trace, termination, SU2 mesh and effective solve configs. The retained second-cycle benchmark also matched the numerical reference `b2d2eac`. The bounded four-rank Euler run `run_011` verified cold baseline startup, native warm restart, preserved boundary geometry and the configured headless PNG summary. Both solves reached their 100-iteration caps. [Verification and reproduction](workflow-configuration-verification.md)
+
+## Second refactoring, Mission 03
+
+The branch includes steady Euler warm-start transfer, optional relocation of adaptive marked vertices along their original segments and compact monitoring indicators. The final host rerun passed all 69 tests. Mission 02 bis remains reproducible at `49c2085`. The disabled-feature regression matches its ordered numerical decisions, source metric and SU2 output bytes on the second retained cycle.
+
+With relocation enabled, the second retained cycle retains two of the eight formerly unresolved marked-edge defects and still stops by stagnation at pass 14. The first retained cycle and matched Mach input retain interior convergence at pass 10. The original polygonal geometry and marker components are preserved. The metric-variation investigation retained the bounded optimal metric unchanged. [Numerical verification and reproduction](mission-03-verification.md) · [Metric variation](metric-gradation-investigation.md)
+
+The second refactoring's bounded qualification is complete. Native tests A through D used SU2 8.5.0 on four MPI ranks and verified restart consumption on the original and adapted meshes. Both matched 600-iteration cases reached the limit. The two-cycle workflow in `run_010` completed with one cold and two warm solves. The independent audit confirmed the predecessor mesh and solution associations, admissibility, permanent boundary geometry and monitoring outputs. No runtime code correction was required. [Verification report and reproduction commands](mission-03-verification.md) · [Transfer and SU2 contract](euler-warm-restart.md)
+
+## Second refactoring, Mission 02 bis
+
+The branch adds connectivity-defined pure interior and boundary-influenced populations, per-pass diagnostics and the optional interior stopping criterion. Mission 02 remains reproducible at `a51f57d`. The numerical mesh operations and source metric routines retain their Mission 02 definitions. All 56 host tests pass, including fixed-policy trace and SU2-byte regressions and historical monitoring checks.
+
+The matched 20-pass case places 416 of its 476 unresolved defects and all 13 below-target triangles in the boundary-influenced population. The new policy reaches interior convergence at pass 10 on that input and on the first retained `run_007` input. The second retained input keeps stagnation at pass 14 because eight marked-edge defects remain unresolved. The deterministic square retains its earlier constrained convergence outcome at pass 8. All automatically stopped outputs match the Mission 02 numerical prefix. The assessment reuses stored CFD fields and establishes numerical remeshing behavior. [Definitions and configuration](interior-convergence.md). [Scientific verification and measured cost](interior-verification.md).
+
+## Second refactoring, Mission 02
+
+The original polygonal boundary and its minimum segmentation are now retained across adaptive workflow cycles. Boundary refinement, adaptive boundary vertex removal and interior-to-boundary collapse were verified. Existing fixed-boundary behavior remains available. Practical convergence and stagnation are distinct from strict convergence, and the live system continues to use two tabs with three plots each.
+
+On the matched retained Mach input, the 20-pass adaptive comparison increased raw boundary conformity from 9.41% to 38.81%. The practical criterion stopped at pass 15 with a stagnation outcome and retained 462 unavoidable boundary violations and 477 unresolved violations. In `run_007`, three Euler solves completed on four MPI ranks over the baseline and two adapted meshes. All 606 permanent boundary vertices, both components and both markers were recovered, with zero measured relative area change. The second adaptation performed 11 boundary collapses after reimport. Both remeshes reported stagnation, and all three CFD solves reached the 600-iteration qualification limit. [Verification and performance](boundary-verification.md). [Geometry, criteria and configuration](boundary-adaptation.md).
+
+## Second refactoring, Mission 01
+
+Mission 01 added per-pass and per-marker convergence diagnostics, an independent two-tab live monitor, and offline figure regeneration. Its completed code is preserved at `9a30685`. The pre-existing MPI runner and case inputs are preserved on `refactor/high-performance-anisotropic-remesher` at `f3a5ae5`. Detailed figures are generated at workflow completion or on explicit request.
+
+The 27 host tests pass. The full first 20-pass remesh from the unmodified Euler input produced the same ordered operation trace, metric arrays, SU2 mesh and termination status with and without the observer. The archived completed workflow `run_003` supplied the CFD replay. Real SU2 8.5.0 execution with four MPI ranks and live histories was exercised separately in `run_004`. The refinement used those saved data and the already-running calculation. The [verification report](monitoring-verification.md) records the run evidence, PNG/PDF exports and measured cost. [Monitoring guide](remeshing-monitoring.md).
+
+## High-performance remesher branch
+
+The local `refactor/high-performance-anisotropic-remesher` branch implements and verifies the requested redesign. The pre-rewrite geometry, controls and source were recorded in `9cb7da17ca68d4e5de14d77ab58c0a7d9499958a` on `main` before branching. The redesign retains the triangular fixed-source P1 formulation and the workflow's public contracts. All input markers now receive immutable boundary protection. The previous baseline reference artifacts were moved byte-for-byte to `01_baseline_mesh/reference_old/` in the reference commit.
+
+Sixteen host tests pass. The retained Euler Mach workload and the largest paired synthetic workload exceeded 10×, and a larger synthetic run completed within the memory budget. Host extraction, remeshing, SU2-format export and reread were verified. Native SU2 integration remains pending because automatic review blocked the proposed bounded solver execution under the earlier SU2 launch restriction. [Benchmark methods, measurements and verification limits](remesher-benchmark.md) own the evidence.
+
+The branch stays local under the mission's Git instructions. A case input mesh change that appeared after branching was preserved outside the implementation commits.
+
+## State before the remesher rewrite
 
 Initialization, historical runtime qualification and baseline generation are complete. The user selected NACA 0012. Its stage contains native reusable geometry, a parametric triangular C-layout, a specialized verifier and a reviewed reference snapshot (7154 nodes, 13702 triangles). Gmsh coherence, quantitative geometry/topology/quality checks, native SU2 export comparison and visual inspection passed; default MSH regeneration was byte-identical. These previously established results are preserved. Details and limitations are owned by `01_baseline_mesh/README.md`.
 
@@ -106,7 +160,7 @@ The proposed license for original code remains [MIT](https://choosealicense.com/
 
 ## Next actions
 
-1. Keep remeshing and SU2 stopped unless the user requests a new scientific/testing session. The current request is Git publication/integration only. Review case assumptions, retained evidence, convergence and compute budget before further simulations.
-2. Verify the elementary numerical operations independently and assess complete workflow behavior/performance before drawing solution or adaptation-convergence conclusions. Confirm large-mesh feasibility, generic sensor output groups and interruption cleanup.
+1. Retain the Mission 01 CFD and mesh histories with their run manifests. Review scientific convergence and numerical adequacy separately.
+2. Assess solution and adaptation convergence, generic sensor output groups and interruption cleanup in the corresponding qualification sessions.
 3. Complete provenance/rights and license arbitration before applying a license. The high-level container Python package is not needed by the implemented executable runner; no repair is currently authorized.
 4. Check baseline geometry against candidate transonic experiments before selecting operating conditions; plan solution verification and uncertainty assessment separately. Hybrid RANS construction/adaptation and experimental validation remain later scientific phases.

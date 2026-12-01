@@ -2,7 +2,7 @@
 
 ## Repository organization
 
-The seven numbered stage directories organize scientific responsibilities. The baseline stage contains native geometry, a specialized verifier and a reviewed reference snapshot. Stage 02 contains the three elementary programs; its earlier LaTeX theory is retained in Git history, not the current tree. Stage 03 contains the procedural orchestrator and guide. No simulation case or adaptive output was created in Mission 03. Add cases and tests only in an authorized subsequent phase.
+The seven numbered stage directories organize scientific responsibilities. The baseline stage contains native geometry, a specialized verifier and a reviewed reference snapshot. Stage 02 contains the three elementary programs, and its earlier LaTeX theory is retained in Git history. Stage 03 contains the procedural orchestrator, shared workflow template and guide. The case stages contain the tracked inputs and their ignored result directories.
 
 `AGENTS.md` owns permanent collaboration rules; `scientific-framework.md` owns the scientific scope and methodology; `environment.md` owns tooling observations and environment requirements; `project-status.md` owns current progress, decisions and next actions. The README is the public entry point, not a duplicate project log.
 
@@ -10,14 +10,14 @@ The seven numbered stage directories organize scientific responsibilities. The b
 
 `00_resources` supports all stages. `01_baseline_mesh` owns reusable geometry and baseline mesh definitions. `02_mesh_adaptation` owns the adaptation method and its verification evidence. `03_adaptive_workflow` coordinates those tools and SU2. `04_euler_simulations` and `05_rans_simulations` supply case-specific inputs to the same workflow. `06_experimental_validation` compares approved results with traceable experimental evidence. RANS mesh construction may reuse baseline geometry and the Euler-adapted exterior, subject to adequacy checks.
 
-Numbered directories are scientific stages, not Python package names. Mission 03 explicitly preserves `02_mesh_adaptation/extract_solution.py`, `mesh_adaptation.py` and `run_simulation.py` as authoritative sources. `03_adaptive_workflow/adaptive_workflow.py` derives the project root from `__file__`, adds the elementary script directory to `sys.path` and imports their functions directly. There is no `src/` package or custom production class. Subsequent authorized debugging adds actual standard-library regression tests under `tests/`; it introduces no dependency or framework package. Do not relocate or duplicate these programs merely for imports. The orchestrator exposes `adaptive_workflow(mesh_path, config_path, adaptation_config_path)` without prompts; interactive input belongs only to `main()`.
+Numbered directories are scientific stages, not Python package names. The authoritative elementary sources are `02_mesh_adaptation/extract_solution.py`, `mesh_adaptation.py` and `run_simulation.py`. `03_adaptive_workflow/adaptive_workflow.py` derives the project root from `__file__` and imports the elementary functions directly. Standard-library regression tests and benchmark drivers live under `tests/` and use the project environment. The orchestrator exposes `adaptive_workflow(mesh_path, config_path, adaptation_config_path, workflow_config_path)` without prompts. Interactive input belongs to `main()`. [Configuration ownership and migration](workflow-configuration.md)
 
 Keep dependencies directed: numerical mesh/adaptation code must not import Euler/RANS cases or orchestration; orchestration calls reusable components; cases provide data/configuration; analysis consumes outputs. Share geometry by referencing its authoritative `.geo` definition. ParaView scripts use its application interpreter; host numerical code uses the designated project venv. The solve/extract/adapt pipeline is implemented; [project status](project-status.md) owns subsequent execution evidence and its limits.
 
-### Implemented execution contract (complete integration pending)
+### Implemented execution contract
 
 ```text
-Initial SU2 mesh + Reference CFD configuration + Adaptation configuration
+Initial SU2 mesh + config.cfg + adaptation.cfg + workflow.cfg
                                 |
                                 v
                        adaptive_workflow.py
@@ -53,15 +53,19 @@ Initial SU2 mesh + Reference CFD configuration + Adaptation configuration
                Repeat until all adaptation cycles are complete
 ```
 
-Native macOS Python performs path/config parsing, snapshots, extraction, adaptation, plots, CSV/PVD and provenance. Only CFD resolution executes in the existing container. The runner owns mount discovery, non-interactive activation, synchronous serial execution, logs and container lifecycle; orchestration reuses its read-only preflight helpers without duplicating start/stop logic. Already-running containers remain running; a container started for a solve is stopped before returning to host processing.
+Native macOS Python performs path/config parsing, snapshots, extraction, adaptation, plots, CSV/PVD and provenance. Only CFD resolution executes in the existing container. The runner owns mount discovery, non-interactive activation, synchronous MPI execution, logs and container lifecycle. Orchestration reuses its read-only preflight helpers. Already-running containers remain running. A container started for a solve is stopped before returning to host processing.
 
-The baseline solve uses `FLOW_ITER[0]`. The two explicit loops traverse cycles and their `SUBITER[c]` adaptations; every adaptation uses the latest mesh and its latest verified CFD restart. The new pair replaces the previous pair only after output checks. Cycle transitions preserve that pair and change only the requested cycle controls. The last adapted mesh also receives a CFD solve. No solution transfer is implemented; all solves start from configured reference initialisation with restart disabled. `ITER` is a maximum, not proof of iterative convergence.
+The baseline solve starts from the reference freestream and uses `FLOW_ITER[0]`. The two explicit loops traverse cycles and their `SUBITER[c]` adaptations, each using the latest verified mesh and CFD restart. With Euler warm restart enabled, the conservative state is interpolated onto the adapted mesh before every subsequent CFD solve. The new pair replaces the previous pair only after output checks. The last adapted mesh also receives a CFD solve. The solver's `ITER` sets the maximum iteration count. [Warm restart](euler-warm-restart.md)
 
 Each run records solver-reported convergence separately from remeshing status and scientific validation. A finite iteration-limited solution or valid stationary/iteration-limited remesh may proceed with an explicit record; missing/inconsistent/non-finite outputs stop execution. Collections/history are updated after accepted solves, and partial results are retained on failure/interruption. See the [user guide](../03_adaptive_workflow/README.md) for the complete configuration, output tree, limitations and future commands.
 
-Mission 03 permits static source review only: no Python execution, imports, compilation, tests/fixtures, Docker/SU2 commands, numerical results or dependency changes. Future testing and debugging require a separate session with the user. Preserve the existing LaTeX theory and local abandonment archive.
+The second refactoring's Mission 01 adds pass-level and marker histories and a separate host monitor. The workflow retains data in both live and headless modes. Graphical observers and figure exporters consume the retained files; their lifecycle is independent of the calculation. The explicit mission Git instruction keeps the reference and refactoring branches local. [Monitoring format and diagnostic definitions](remeshing-monitoring.md).
 
-The user subsequently authorized tests and initially CFD for the source-domain failure, then explicitly deferred SU2 execution. The current debugging session is limited to host regressions, remeshing and mesh verification, preserving original inputs and failed runs; CFD and unrelated workflow debugging await a later request. `tests/test_metric_field.py` contains self-contained analytical domains, not experimental or user-case data; execute standard-library unittest discovery only after verifying the interpreter identity as documented in `environment.md`. Generated debugging results and detailed manifests/logs remain under the case's ignored `results/`. Reused baseline artifacts must be identified as reused, never as a new solver run.
+During the initial workflow implementation mission, work was limited to static source review. Preserve the existing LaTeX theory and local abandonment archive.
+
+The user subsequently authorized tests and initially CFD for the source-domain failure, then explicitly deferred SU2 execution. That debugging session was limited to host regressions, remeshing and mesh verification. The later performance rewrite and its qualification evidence are documented in [the benchmark report](remesher-benchmark.md). `tests/test_metric_field.py` contains self-contained analytical domains, not experimental or user-case data; execute standard-library unittest discovery only after verifying the interpreter identity as documented in `environment.md`. Generated debugging results and detailed manifests/logs remain under the case's ignored `results/`. Reused baseline artifacts must be identified as reused, never as a new solver run.
+
+The user explicitly authorized four-rank SU2 execution for the second refactoring's final Mission 03. Bounded native restart probes and matched cold and warm solves use different fresh directories under `runs/`. The adaptive qualification uses the Euler case's own result namespace. [Runtime qualification](mission-03-verification.md)
 
 ## Git and GitHub
 

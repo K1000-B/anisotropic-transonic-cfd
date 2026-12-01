@@ -30,6 +30,8 @@ The workflow adds fresh-start local configurations, ASCII restart/VTU/history ch
 
 The user-designated environment is `.PROJECT_CFDvenv/`, with system site-packages disabled. Interpreter identity and prefix were checked before execution. `pip check` reported no broken requirements. Imports of NumPy 2.5.5, Matplotlib 3.11.2 and Trimesh 5.2.2 passed; no scientific computation or figure was produced.
 
+Mission 01 uses the installed Matplotlib for an independent host GUI and headless PDFs and PNGs. The monitor uses the same verified project interpreter. It relies on an interactive backend for a live window, and uses Agg for figure exports. The remesher and its history writer require NumPy and the standard library. No environment or container dependency was added. The existing MPI CFD runner defaults to four ranks. [Monitoring verification](monitoring-verification.md).
+
 [Host package inventory](host-python-inventory.txt) records all 13 installed distributions with exact versions. It is an observed baseline, not a declaration that all packages are required, a portable lock file or complete wheel/build provenance. Define actual direct dependencies and a suitable lock when real code requires them. Check Python 3.14 support for each future dependency; compatibility of absent libraries is unproven.
 
 From the repository root, verify identity before project execution or installation:
@@ -73,7 +75,7 @@ Machine-specific absolute paths and application locations are recorded only in i
 
 The project and README appear as `1001:1001` inside Docker, with directory mode 755 and README mode 644. Host/container README checksums matched. A host-created temporary marker was read in Docker and a container-created marker was read on the host; both and their temporary directory were removed. This proves current project read/write access, not every future file's permissions. No ownership changes were made.
 
-Do not execute the macOS venv inside Linux or load Linux wrapper libraries into host Python. Exchange files between runtimes. Actual mesh, solution and restart compatibility remains untested: no format round trip was performed.
+Do not execute the macOS venv inside Linux or load Linux wrapper libraries into host Python. Exchange files between runtimes. The historical mount probe used small diagnostic files. The second refactoring's final Mission 03 tests exercised the same bind mount with actual SU2 meshes, ASCII restarts and solver histories.
 
 ## SU2, MPI and wrapper
 
@@ -102,7 +104,7 @@ docker exec -e PYTHONDONTWRITEBYTECODE=1 \
 
 This exact pattern passed both SU2 help and `python -B -c 'import pysu2'`. It needs no TTY, forwards arguments separately and returns the executed command's status. [Docker exec documentation](https://docs.docker.com/reference/cli/docker/container/exec/) describes its running-container requirement, inherited environment and working-directory option. The ignored local configuration must be recreated on another machine from its inspected mounts; it is intentionally not a public dependency.
 
-The implemented runner discovers mounted paths through container inspection, selects the solve directory with `--workdir`, sources the documented activation script and passes `SU2_CFD` and its temporary configuration as separate arguments. It runs serially; no MPI CFD launcher is added. Host orchestration retains configs/manifests, and optional runner logs stream simultaneously to the terminal. A unique PID marker supports a guarded interruption-cleanup attempt without stopping an initially running container. Full integration and interruption behavior remain unqualified; one user-run baseline does not qualify every lifecycle branch. Do not use interactive aliases or install host packages to repair container imports.
+The original runner used serial execution. The retained MPI runner discovers mounted paths through container inspection, selects the solve directory with `--workdir`, sources the documented activation script and launches `SU2_CFD` through `mpirun`. Host orchestration retains configs/manifests, and optional logs stream simultaneously to the terminal. A unique PID marker supports a guarded interruption-cleanup attempt for an initially running container. The [verification report](monitoring-verification.md) records the exercised paths.
 
 Verify every future option against the [SU2 8.5.0 template](https://github.com/su2code/SU2/blob/v8.5.0/config_template.cfg) and actual build when needed. The observed help agrees with the [8.5.0 main program](https://github.com/su2code/SU2/blob/v8.5.0/SU2_CFD/src/SU2_CFD.cpp); no numerical setting is prescribed.
 
@@ -114,8 +116,12 @@ Future workflows will invoke native parametric `.geo` programs with the verified
 
 `paraview` is on PATH. `pvpython` and `pvbatch` are absent from PATH but present in the application's `Contents/bin`; both returned 6.1.1 and ran a temporary script importing `paraview.simple`, reporting Python 3.12.7 on ARM64. No pipeline, rendering or dataset loading was requested; `--dr` skipped user application settings. Use these executables via local `PARAVIEW_BIN`, not project-venv imports. See the [official batch scripting guide](https://docs.paraview.org/en/v6.1.1/Tutorials/SelfDirectedTutorial/batchPythonScripting.html).
 
+## Final runtime qualification of the second refactoring
+
+The existing `su2-docker` image ran SU2 8.5.0 Harrier under the retained non-interactive launch contract, with four MPI ranks and one OpenMP thread per rank. Native SU2 consumed ASCII warm restarts on both the baseline and adapted Euler meshes. The result files and numerical histories were checked on the host with the designated project venv. The qualification used the existing executable, interpreter, dependencies and bind mount. [Runtime evidence and exact commands](mission-03-verification.md)
+
 ## Remaining limitations
 
-Runtime basics and mount interoperability passed; production CFD, restart handling, format interoperability, numerical correctness, ParaView rendering and parallel visualization remain untested. Python 3.14 support of future dependencies is unproven. Emulation, VM resources and shared memory may constrain future cases; no resource change or rebuild is warranted yet. Determine whether high-level SU2 tools are actually needed before proposing a container change.
+The bounded Euler qualification establishes the native CLI restart path. Production-scale CFD, wrapper-driven CFD, ParaView rendering and parallel visualization remain outside that evidence. Python 3.14 support of future dependencies is unproven. Emulation, VM resources and shared memory may constrain larger cases.
 
 Docker socket and ParaView MPI/socket checks required execution outside the sandbox. Automatic approval initially rejected Docker start; explicit user confirmation resolved it. Future sessions must respect their own permissions. Continuity remains repository files and Git; no global Codex setting, custom skill, hook or scheduled task was changed.

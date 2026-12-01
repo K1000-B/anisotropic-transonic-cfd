@@ -1,11 +1,11 @@
 """Orchestrate steady, single-zone SU2 solve/extract/adapt steps on the host.
 
-Implementation-only mission: this source has not been executed or tested.
 The elementary programs remain authoritative for extraction, adaptation and
 Docker execution. Importing this module never starts a solver or prompts.
 """
 
 import argparse
+from dataclasses import asdict
 import csv
 import hashlib
 import json
@@ -32,20 +32,38 @@ if (Path(sys.prefix).absolute() != EXPECTED_ENVIRONMENT
 
 import numpy as np
 
-# Numbered stage directories are intentionally kept in their existing layout.
-sys.path.insert(0, str(PROJECT_ROOT / "02_mesh_adaptation"))
+# Keep direct imports available for CLI execution and explicit file imports.
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(PROJECT_ROOT / "02_mesh_adaptation")]
 from extract_solution import (
     extract_solution, match_scalar_field, read_restart_field, read_su2_mesh,
 )
-from mesh_adaptation import bounded_metric, mesh_adaptation, triangle_geometry
+from boundary_reference import BoundaryReference
+from mesh_adaptation import MeshValidationError, bounded_metric, mesh_adaptation, triangle_geometry
+from remeshing_convergence import ConvergenceSettings
+from remeshing_populations import POPULATION_FIELDS
 from run_simulation import (
-    CONTAINER_NAME, host_to_container_path, inspect_container, run_simulation,
+    CONTAINER_NAME, N_CORES, host_to_container_path, inspect_container, run_simulation,
+)
+from transfer_euler_state import transfer_euler_restart
+from workflow_progress import WorkflowProgress
+from workflow_settings import (
+    LEGACY_SWITCHES, WORKFLOW_KEYS, parse_boolean, read_assignments,
+    resolve_workflow_settings, value_tokens, write_resolved_settings,
 )
 
 
 CYCLE_KEYS = ("SUBITER", "BUDGET", "FLOW_ITER", "HMINS", "P_NORMS", "ARMAXS")
 GLOBAL_KEYS = ("SENSOR", "CHORD", "HMAX", "EPSILON", "COLLAPSE_THRESHOLD",
                "SPLIT_THRESHOLD", "REMESH_MAX_ITER")
+CONVERGENCE_KEYS = {
+    "REMESH_CONVERGENCE_WINDOW": "window",
+    "REMESH_MIN_CONFORMITY": "minimum_conformity",
+    "REMESH_MAX_VIOLATION_RMS": "maximum_rms",
+    "REMESH_MAX_VIOLATION": "maximum_violation",
+    "REMESH_MAX_TOPOLOGY_ACTIVITY": "maximum_activity",
+    "REMESH_MAX_DISPLACEMENT_RMS": "maximum_displacement",
+    "REMESH_MIN_RELATIVE_IMPROVEMENT": "minimum_relative_improvement",
+}
 HISTORY_FIELDS = (
     "solver case_name run_id global_step cycle subiteration sensor target_nodes "
     "actual_nodes actual_triangles target_complexity h_min h_max p epsilon "
@@ -57,8 +75,18 @@ HISTORY_FIELDS = (
     "metric_quality_median physical_quality_min physical_quality_median "
     "metric_edge_rms short_edge_count long_edge_count frozen_boundary_violations "
     "split_count collapse_count swap_count relocation_count "
-    "actual_flow_iterations cfd_convergence_status final_history_values"
+    "baseline_geometry_verified permanent_boundary_vertices adaptive_boundary_vertices "
+    "boundary_split_count boundary_collapse_count interior_to_boundary_count "
+    "boundary_relocation_count boundary_relocation_seconds "
+    "infeasible_baseline_segments indeterminate_baseline_segments conforming_edges "
+    "geometrically_unavoidable_violations correctable_boundary_violations "
+    "algorithmically_blocked_violations unclassified_violations unresolved_violations "
+    "unavoidable_violation_rms unavoidable_violation_max constrained_edge_count "
+    "constrained_conformity constrained_violation_rms constrained_violation_max "
+    "actual_flow_iterations cfd_convergence_status final_history_values "
+    "initialization_strategy transfer_seconds transfer_report"
 ).split()
+HISTORY_FIELDS.extend(POPULATION_FIELDS)
 
 # Filenames that SU2 writes, rather than reads. All are confined to a solve's
 # fresh directory; their original contents/formats remain otherwise unchanged.
@@ -107,75 +135,59 @@ def request_input_file(prompt, allowed_extensions, validator):
             print(f"Invalid input: {error}", flush=True)
 
 
-def read_assignments(config_path):
-    """Read single-line SU2-style assignments, retaining the original text."""
-    text = Path(config_path).read_text(encoding="utf-8-sig")
-    values = {}
-    for number, original in enumerate(text.splitlines(), 1):
-        line = original.split("%", 1)[0].strip()
-        if not line:
-            continue
-        key, separator, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if not separator or not re.fullmatch(r"[A-Z][A-Z0-9_]*", key) or not value:
-            raise ValueError(f"Malformed assignment at {config_path}:{number}.")
-        if key in values:
-            raise ValueError(f"Duplicate active parameter {key} at line {number}.")
-        values[key] = value
-    return text, values
-
-
-def value_tokens(value):
-    """Split one scalar/list value, respecting quoted strings and commas."""
-    if value.startswith("("):
-        if not value.endswith(")"):
-            raise ValueError(f"Unclosed parameter list: {value}")
-        value = value[1:-1].strip()
-    elif "(" in value or ")" in value:
-        raise ValueError(f"Malformed parameter value: {value}")
-    tokens = next(csv.reader([value], skipinitialspace=True, strict=True))
-    tokens = [token.strip() for token in tokens]
-    if not tokens or any(not token or "(" in token or ")" in token for token in tokens):
-        raise ValueError(f"Empty or malformed parameter value: {value}")
-    return tokens
-
-
 def read_adaptation_config(config_path):
-    """Parse the complete, case-owned adaptation controls into Python values."""
+    """Parse scientific controls and any explicitly supplied legacy switches."""
     _, raw = read_assignments(config_path)
     expected = set(CYCLE_KEYS + GLOBAL_KEYS)
-    missing, unknown = expected - raw.keys(), raw.keys() - expected
+    missing = expected - raw.keys()
+    unknown = raw.keys() - expected - set(LEGACY_SWITCHES) - CONVERGENCE_KEYS.keys()
     if missing or unknown:
-        raise ValueError(f"Missing parameters: {sorted(missing)}; unknown: {sorted(unknown)}.")
+        location = " Move workflow options to workflow.cfg." if unknown & WORKFLOW_KEYS else ""
+        raise ValueError(f"{config_path}: missing parameters {sorted(missing)}; "
+                         f"unknown parameters {sorted(unknown)}.{location}")
     parameters = {}
     for key, value in raw.items():
-        tokens = value_tokens(value)
-        if key == "SENSOR":
-            if len(tokens) != 1:
-                raise ValueError("SENSOR must name exactly one scalar field.")
-            parameters[key] = tokens[0]
-            continue
-        numbers = []
-        for token in tokens:
-            # Integer syntax stays integer; 2.0 is converted only where allowed.
-            numbers.append(int(token) if re.fullmatch(r"[+-]?\d+", token) else float(token))
-        if key in CYCLE_KEYS:
-            if not value.startswith("("):
-                raise ValueError(f"{key} must be a parenthesised cycle list.")
-            parameters[key] = numbers
-        else:
-            if len(numbers) != 1 or value.startswith("("):
-                raise ValueError(f"{key} must be a scalar.")
-            parameters[key] = numbers[0]
-    validate_adaptation_config(parameters)
+        try:
+            if key in LEGACY_SWITCHES:
+                parameters[key] = parse_boolean(value)
+                continue
+            tokens = value_tokens(value)
+            if key == "SENSOR":
+                if len(tokens) != 1:
+                    raise ValueError("expected exactly one scalar field name")
+                parameters[key] = tokens[0]
+                continue
+            numbers = [int(token) if re.fullmatch(r"[+-]?\d+", token) else float(token)
+                       for token in tokens]
+            if key in CYCLE_KEYS and value.startswith("("):
+                parameters[key] = numbers
+            elif key not in CYCLE_KEYS and not value.startswith("(") and len(numbers) == 1:
+                parameters[key] = numbers[0]
+            else:
+                shape = "a parenthesised cycle list" if key in CYCLE_KEYS else "a scalar"
+                raise ValueError(f"expected {shape}")
+        except (ValueError, csv.Error) as error:
+            raise ValueError(f"{config_path}: {key}: {error}.") from error
+    try:
+        validate_adaptation_config(parameters)
+    except (ValueError, OverflowError) as error:
+        raise ValueError(f"{config_path}: {error}") from error
+    overrides = {key: parameters[key] for key in CONVERGENCE_KEYS if key in parameters}
+    try:
+        parameters["CONVERGENCE_SETTINGS"] = ConvergenceSettings(**{
+            CONVERGENCE_KEYS[key]: value for key, value in overrides.items()
+        })
+    except ValueError as error:
+        raise ValueError(f"{config_path}: {', '.join(overrides)}: {error}") from error
     return parameters
 
 
 def validate_adaptation_config(parameters):
-    """Validate every numerical control without inventing default parameters."""
+    """Validate the required case-owned adaptation controls."""
     count = len(parameters["SUBITER"])
-    if count == 0 or any(len(parameters[key]) != count for key in CYCLE_KEYS):
-        raise ValueError("Cycle lists must have the same nonzero length.")
+    mismatches = [key for key in CYCLE_KEYS if len(parameters[key]) != count]
+    if count == 0 or mismatches:
+        raise ValueError(f"{', '.join(('SUBITER', *mismatches))} must have the same nonzero tuple length.")
     for key in CYCLE_KEYS + GLOBAL_KEYS:
         if key == "SENSOR":
             if not parameters[key].strip():
@@ -212,17 +224,17 @@ def validate_mesh(mesh_path):
     _, areas = triangle_geometry(data[0], data[1].copy())
     if not np.isfinite(areas.sum()) or areas.sum() <= 0:
         raise ValueError("Invalid physical mesh area.")
-    if not np.any(data[3] == "airfoil"):
-        raise ValueError("An airfoil boundary marker is required for fixed plot limits.")
     return data
 
 
 def detect_cfd_solver(config_path):
     """Accept only steady, stationary, single-zone direct EULER/RANS cases."""
     _, values = read_assignments(config_path)
+    if misplaced := values.keys() & WORKFLOW_KEYS:
+        raise ValueError(f"{config_path}: place {', '.join(sorted(misplaced))} in workflow.cfg.")
     solver = values.get("SOLVER", "EULER").upper()
     if solver not in ("EULER", "RANS"):
-        raise ValueError(f"Unsupported SOLVER: {solver}.")
+        raise ValueError(f"{config_path}: unsupported SOLVER {solver}.")
     for key, default, accepted in (
         ("TIME_DOMAIN", "NO", {"NO"}),
         ("TIME_MARCHING", "NO", {"NO"}),
@@ -232,9 +244,9 @@ def detect_cfd_solver(config_path):
         ("DEFORM_MESH", "NO", {"NO"}),
     ):
         if values.get(key, default).upper() not in accepted:
-            raise ValueError(f"{key} is incompatible with this steady fixed-mesh workflow.")
+            raise ValueError(f"{config_path}: {key} is incompatible with this steady fixed-mesh workflow.")
     if "CONFIG_LIST" in values and values["CONFIG_LIST"].upper() != "NONE":
-        raise ValueError("Multizone CONFIG_LIST is unsupported.")
+        raise ValueError(f"{config_path}: multizone CONFIG_LIST is unsupported.")
     return solver
 
 
@@ -309,7 +321,7 @@ def snapshot_dependencies(dependencies, directory):
 
 
 def resolve_case_directory(project_root, solver, mesh_path, config_path,
-                           adaptation_config_path, dependencies):
+                           adaptation_config_path, dependencies, *, execution):
     """Reuse an existing category case or create a collision-free case copy."""
     category = project_root / ("04_euler_simulations" if solver == "EULER"
                                else "05_rans_simulations")
@@ -335,7 +347,9 @@ def resolve_case_directory(project_root, solver, mesh_path, config_path,
         except FileExistsError:
             index += 1
     shutil.copy2(mesh_path, case / "baseline.su2")
-    shutil.copy2(adaptation_config_path, case / "adaptation.cfg")
+    (case / "adaptation.cfg").write_text(
+        rewrite_configuration(adaptation_config_path, {}, omit=LEGACY_SWITCHES), encoding="utf-8")
+    write_resolved_settings(case / "workflow.cfg", execution)
     shutil.copy2(config_path, case / "reference_config.cfg")
     paths = snapshot_dependencies(dependencies, case)
     paths["MESH_FILENAME"] = "baseline.su2"
@@ -359,7 +373,7 @@ def create_run_directory(case_directory):
             number += 1
 
 
-def rewrite_configuration(reference_path, replacements):
+def rewrite_configuration(reference_path, replacements, *, omit=()):
     """Preserve physical settings/comments; replace only selected assignments."""
     text, _ = read_assignments(reference_path)
     remaining = dict(replacements)
@@ -367,6 +381,8 @@ def rewrite_configuration(reference_path, replacements):
     for line in text.splitlines():
         active, marker, comment = line.partition("%")
         key = active.partition("=")[0].strip()
+        if "=" in active and key in omit:
+            continue
         if "=" in active and key in remaining:
             line = f"{key}= {remaining.pop(key)}"
             if marker:
@@ -377,26 +393,48 @@ def rewrite_configuration(reference_path, replacements):
 
 
 def prepare_cfd_config(reference_config_path, mesh_path, flow_iterations,
-                       output_directory, solver, sensor, dependencies):
+                       output_directory, solver, sensor, dependencies, *, restart=None):
     """Write a retained local config, changing execution/output controls only."""
     _, values = read_assignments(reference_config_path)
+    if restart is not None and (
+            restart.parent != output_directory or restart.suffix != ".csv" or not restart.is_file()):
+        raise ValueError("Warm restart requires an ASCII solution in the solve directory.")
     replacements = snapshot_dependencies(dependencies, output_directory)
-    replacements.update({
-        "SOLVER": solver, "MESH_FILENAME": mesh_path.name, "ITER": str(flow_iterations),
+    replacements.update(cfd_replacements(values, mesh_path.name, flow_iterations, solver,
+                                         restart.stem if restart else None))
+    if sensor.upper() not in {"MACH", "DENSITY", "PRESSURE", "TEMPERATURE"}:
+        print(f"Sensor {sensor!r} requires a field supplied by the preserved VOLUME_OUTPUT groups.", flush=True)
+    path = output_directory / "config.cfg"
+    path.write_text(rewrite_configuration(reference_config_path, replacements), encoding="utf-8")
+    return path
+
+
+def cfd_replacements(values, mesh_name, flow_iterations, solver, restart_stem=None):
+    """Validate workflow-owned SU2 output controls and build local overrides."""
+    def tokens(key, default=None):
+        try:
+            return value_tokens(values.get(key, default))
+        except (ValueError, csv.Error) as error:
+            raise ValueError(f"{key}: {error}") from error
+
+    replacements = {
+        "SOLVER": solver, "MESH_FILENAME": mesh_name, "ITER": str(flow_iterations),
         "RESTART_SOL": "NO", "RESTART_ITER": "0", "READ_BINARY_RESTART": "NO",
         "WRT_RESTART_COMPACT": "NO", "TABULAR_FORMAT": "CSV",
         "RESTART_FILENAME": "restart_flow", "VOLUME_FILENAME": "flow",
         "CONV_FILENAME": "history", "WRT_RESTART_OVERWRITE": "YES",
         "WRT_VOLUME_OVERWRITE": "YES", "HISTORY_WRT_FREQ_INNER": "1",
-    })
+    }
+    if restart_stem is not None:
+        replacements.update(RESTART_SOL="YES", SOLUTION_FILENAME=restart_stem)
     # Preserve additional requested output formats and their frequency pairing.
-    outputs = value_tokens(values.get("OUTPUT_FILES", "(RESTART, PARAVIEW, SURFACE_PARAVIEW)"))
+    outputs = tokens("OUTPUT_FILES", "(RESTART, PARAVIEW, SURFACE_PARAVIEW)")
     outputs = [item.upper() for item in outputs]
     if len(set(outputs)) != len(outputs) or "NONE" in outputs:
-        raise ValueError("Duplicate/NONE OUTPUT_FILES entries require correction.")
+        raise ValueError("OUTPUT_FILES cannot contain duplicates or NONE.")
     frequencies = None
     if "OUTPUT_WRT_FREQ" in values:
-        frequencies = value_tokens(values["OUTPUT_WRT_FREQ"])
+        frequencies = tokens("OUTPUT_WRT_FREQ")
         if len(frequencies) != len(outputs) or any(not item.isdigit() or int(item) <= 0
                                                   for item in frequencies):
             raise ValueError("OUTPUT_WRT_FREQ must pair positive integers with OUTPUT_FILES.")
@@ -408,34 +446,45 @@ def prepare_cfd_config(reference_config_path, mesh_path, flow_iterations,
     replacements["OUTPUT_FILES"] = "(" + ", ".join(outputs) + ")"
     if frequencies is not None:
         replacements["OUTPUT_WRT_FREQ"] = "(" + ", ".join(frequencies) + ")"
-    volume = value_tokens(values.get("VOLUME_OUTPUT", "(COORDINATES, SOLUTION, PRIMITIVE)"))
+    volume = tokens("VOLUME_OUTPUT", "(COORDINATES, SOLUTION, PRIMITIVE)")
     # COMPACT deliberately suppresses required fields in some outputs; remove
     # that output-size directive while keeping every physical output group.
     volume = [item for item in volume if item.upper() not in {"COMPACT", "NONE"}]
     for group in ("COORDINATES", "SOLUTION", "PRIMITIVE"):
         if group not in [item.upper() for item in volume]:
             volume.append(group)
-    # Generic sensors use the user's preserved output groups. CSV display
-    # names are not necessarily SU2 identifiers: never guess that translation.
-    if sensor.upper() not in {"MACH", "DENSITY", "PRESSURE", "TEMPERATURE"}:
-        print(f"Sensor {sensor!r} requires a field supplied by the preserved VOLUME_OUTPUT groups.", flush=True)
     replacements["VOLUME_OUTPUT"] = "(" + ", ".join(volume) + ")"
-    history = value_tokens(values.get("HISTORY_OUTPUT", "(ITER, RMS_RES)"))
+    history = tokens("HISTORY_OUTPUT", "(ITER, RMS_RES)")
     history = [item for item in history if item.upper() != "NONE"]
     if "ITER" not in [item.upper() for item in history]:
         history.append("ITER")
     replacements["HISTORY_OUTPUT"] = "(" + ", ".join(history) + ")"
     for key in OUTPUT_PATH_KEYS - replacements.keys():
         if key in values:
-            basename = Path(value_tokens(values[key])[0]).name
+            basename = Path(tokens(key)[0]).name
             if not re.fullmatch(r"[A-Za-z0-9_.-]+", basename) or basename in (".", ".."):
                 raise ValueError(f"Unsafe output basename for {key}.")
             # Distinct auxiliary stems avoid collisions with mesh/config/flow
             # files and with other requested output formats.
             replacements[key] = "aux_" + key.lower() + Path(basename).suffix
-    path = output_directory / "config.cfg"
-    path.write_text(rewrite_configuration(reference_config_path, replacements), encoding="utf-8")
-    return path
+    return replacements
+
+
+def warm_restart_gamma(reference_config):
+    """Validate the physics supported by the transfer, independently of SU2."""
+    _, values = read_assignments(reference_config)
+    if values.get("FIXED_CL_MODE", "NO").upper() != "NO":
+        raise ValueError("FIXED_CL_MODE must be NO for warm restart.")
+    model = values.get("FLUID_MODEL", "STANDARD_AIR").upper()
+    if model not in {"STANDARD_AIR", "IDEAL_GAS"}:
+        raise ValueError(f"FLUID_MODEL must be STANDARD_AIR or IDEAL_GAS for warm restart, got {model}.")
+    try:
+        gamma = 1.4 if model == "STANDARD_AIR" else float(values.get("GAMMA_VALUE", "1.4"))
+    except ValueError as error:
+        raise ValueError("GAMMA_VALUE must be a number.") from error
+    if not math.isfinite(gamma) or gamma <= 1:
+        raise ValueError("GAMMA_VALUE must be finite and greater than one for warm restart.")
+    return gamma
 
 
 # ---------------------------------------------------------------------------
@@ -560,15 +609,26 @@ def verify_cfd_outputs(mesh_path, directory, sensor, flow_iterations):
     return restart, vtu, diagnostics
 
 
-def determine_plot_limits(mesh_data, chord):
-    """Fix all later plot limits from baseline coordinates and airfoil edges."""
+def verify_restart_log(log, restart):
+    """Confirm the solver announced the intended ASCII input."""
+    message = f"Read flow solution from: {restart.stem}."
+    with log.open(encoding="utf-8") as stream:
+        if not any(line.strip() == message for line in stream):
+            raise ValueError(f"SU2 did not report reading {restart.name}.")
+
+
+def determine_plot_limits(mesh_data, chord, focus_marker=None):
+    """Fix all later plot limits from baseline coordinates and an optional marker."""
     points, _, edges, tags = mesh_data
     minimum, maximum = points.min(axis=0), points.max(axis=0)
     padding = 0.02 * (maximum - minimum)
-    airfoil = points[np.unique(edges[tags == "airfoil"])]
-    near_min, near_max = airfoil.min(axis=0), airfoil.max(axis=0)
+    domain = (minimum - padding, maximum + padding)
+    if focus_marker is None:
+        return (domain,)
+    focused = points[np.unique(edges[tags == focus_marker])]
+    near_min, near_max = focused.min(axis=0), focused.max(axis=0)
     return (
-        (minimum - padding, maximum + padding),
+        domain,
         (near_min - np.array([0.25, 0.5]) * chord,
          near_max + np.array([1.0, 0.5]) * chord),
     )
@@ -583,17 +643,19 @@ def plot_mesh(mesh_path, output_path, *, limits, solver, case_name, cycle,
     from matplotlib.collections import LineCollection
 
     points, triangles, edges, tags = read_su2_mesh(mesh_path)
-    figure, axes = plt.subplots(1, 2, figsize=(15, 6), layout="constrained")
+    figure, axes = plt.subplots(1, len(limits), squeeze=False,
+                                figsize=(15 if len(limits) == 2 else 9, 6), layout="constrained")
     try:
-        colours = {"airfoil": "#b94732", "farfield": "#31788e", "outlet": "#7a5598"}
+        tags_in_order = np.unique(tags)
+        palette = ("#b94732", "#31788e", "#7a5598")
         for axis, title, (minimum, maximum) in zip(
-                axes, ("Complete computational domain", "Airfoil and near wake"), limits):
+                axes[0], ("Complete computational domain", "Focused boundary region"), limits):
             # triplot uses the supplied SU2 triangles, never a new triangulation.
             axis.triplot(points[:, 0], points[:, 1], triangles,
                          color="#536677", linewidth=0.18, rasterized=True)
-            for tag in np.unique(tags):
+            for index, tag in enumerate(tags_in_order):
                 axis.add_collection(LineCollection(
-                    points[edges[tags == tag]], colors=colours.get(tag, "#555555"),
+                    points[edges[tags == tag]], colors=palette[index % len(palette)],
                     linewidths=0.8, label=tag,
                 ))
             axis.set(xlim=(minimum[0], maximum[0]), ylim=(minimum[1], maximum[1]),
@@ -648,10 +710,15 @@ def sha256_file(path):
     return digest.hexdigest()
 
 
-def write_manifest(run_directory, inputs, dependencies, container_info):
+def write_manifest(run_directory, inputs, dependencies, container_info, parameters, *,
+                   execution, workflow_origin):
     """Retain provenance; observed image identity is not a solver build proof."""
-    sources = [Path(__file__)] + [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
-                                ("extract_solution.py", "mesh_adaptation.py", "run_simulation.py")]
+    sources = [Path(__file__).with_name(name) for name in
+               ("adaptive_workflow.py", "workflow_settings.py", "workflow_progress.py", "workflow_monitor.py")]
+    sources += [PROJECT_ROOT / "02_mesh_adaptation" / name for name in
+                ("extract_solution.py", "mesh_adaptation.py", "boundary_reference.py",
+                 "remeshing_convergence.py", "remeshing_populations.py", "remeshing_history.py",
+                 "run_simulation.py", "transfer_euler_state.py")]
     manifest = {
         "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "python_version": sys.version, "numpy_version": np.__version__,
@@ -661,17 +728,45 @@ def write_manifest(run_directory, inputs, dependencies, container_info):
         "input_sha256": {name: sha256_file(path) for name, path in inputs.items()},
         "dependency_sha256": {key: sha256_file(path) for key, path in dependencies.items()},
         "source_sha256": {path.relative_to(PROJECT_ROOT).as_posix(): sha256_file(path) for path in sources},
-        "launch_policy": "Synchronous serial SU2_CFD through run_simulation.py; no solution transfer",
+        "launch_policy": "Synchronous SU2_CFD through run_simulation.py",
+        "workflow_config_origin": workflow_origin,
+        "workflow_settings": execution,
+        "mpi_processes": execution["MPI_RANKS"],
+        "baseline_initialization": "cold_start",
+        "adapted_initialization": "warm_restart" if execution["WARM_RESTART"] else "cold_start",
+        "warm_restart": execution["WARM_RESTART"],
+        "boundary_adaptation": execution["BOUNDARY_ADAPTATION"],
+        "boundary_relocation": execution["BOUNDARY_RELOCATION"],
+        "practical_convergence": execution["REMESH_PRACTICAL_CONVERGENCE"],
+        "interior_convergence": execution["REMESH_INTERIOR_CONVERGENCE"],
+        "convergence_settings": asdict(parameters["CONVERGENCE_SETTINGS"]),
         "evidence_status": "execution_record_only; numerical_and_physical_validation_not_established",
     }
     for key, arguments in (("git_commit", ["rev-parse", "HEAD"]),
                            ("git_status", ["status", "--short"])):
-        result = subprocess.run(["git", "-C", str(PROJECT_ROOT), *arguments],
-                                capture_output=True, text=True, check=True)
+        try:
+            result = subprocess.run(["git", "-C", str(PROJECT_ROOT), *arguments],
+                                    capture_output=True, text=True, check=True)
+        except (OSError, subprocess.CalledProcessError):
+            continue
         manifest[key] = result.stdout.strip()
     (run_directory / "run_manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
     )
+    return manifest
+
+
+def record_su2_version(run, manifest, log_path):
+    """Record the release reported by the executed solver, when its banner is available."""
+    if not log_path.is_file():
+        return
+    with log_path.open(encoding="utf-8") as log:
+        version = re.search(r'\bRelease\s+([\d.]+)\s+"[^"]+"', log.read(4096))
+    if version:
+        manifest["observed_su2_version"] = version.group(1)
+        temporary = run / "run_manifest.tmp"
+        temporary.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+        temporary.replace(run / "run_manifest.json")
 
 
 def print_workflow_summary(mesh_path, config_path, adaptation_path, parameters,
@@ -698,7 +793,7 @@ def print_workflow_summary(mesh_path, config_path, adaptation_path, parameters,
 # ---------------------------------------------------------------------------
 # Sequential baseline and two explicit adaptation loops.
 # ---------------------------------------------------------------------------
-def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
+def adaptive_workflow(mesh_path, config_path, adaptation_config_path, workflow_config_path=None, *, monitor=None):
     """Run the complete workflow without prompting; return its run directory.
 
     All original inputs remain untouched. Each invocation reserves fresh run
@@ -710,8 +805,33 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
     config_path = resolve_input_file(config_path, {".cfg"})
     solver = detect_cfd_solver(config_path)
     adaptation_path = resolve_input_file(adaptation_config_path, {".cfg", ".txt"})
+    workflow_path = (resolve_input_file(workflow_config_path, {".cfg"})
+                     if workflow_config_path is not None else None)
+    input_configs = [config_path, adaptation_path] + ([workflow_path] if workflow_path else [])
+    if len(set(input_configs)) != len(input_configs):
+        raise ValueError("Select distinct SU2, adaptation and workflow configuration files.")
     parameters = read_adaptation_config(adaptation_path)
-    dependencies = resolve_dependencies(config_path)
+    legacy = {key: parameters.pop(key) for key in LEGACY_SWITCHES if key in parameters}
+    execution = resolve_workflow_settings(workflow_path, adaptation_path, legacy,
+                                          default_mpi_ranks=N_CORES, solver=solver, monitor=monitor)
+    solver_options = {"n_cores": execution["MPI_RANKS"], "stream_log": execution["STREAM_SOLVER_LOG"]}
+    try:
+        _, native = read_assignments(config_path)
+        cfd_replacements(native, "mesh.su2", parameters["FLOW_ITER"][0], solver)
+        warm_gamma = warm_restart_gamma(config_path) if execution["WARM_RESTART"] else None
+        dependencies = resolve_dependencies(config_path)
+    except (OSError, ValueError, csv.Error) as error:
+        raise ValueError(f"{config_path}: {error}") from error
+    boundary_reference = BoundaryReference(mesh_data[0], mesh_data[2], mesh_data[3]) \
+        if execution["BOUNDARY_ADAPTATION"] else None
+    convergence = parameters["CONVERGENCE_SETTINGS"] if execution["REMESH_PRACTICAL_CONVERGENCE"] else None
+    focus_marker = execution["MESH_PLOT_FOCUS_MARKER"]
+    if execution["SAVE_MESH_PLOTS"] and focus_marker is not None and focus_marker not in mesh_data[3]:
+        raise ValueError(f"{workflow_path}: MESH_PLOT_FOCUS_MARKER {focus_marker!r} "
+                         f"is absent from {mesh_path}.")
+    check_metric_feasibility(mesh_data, parameters)
+    limits = (determine_plot_limits(mesh_data, parameters["CHORD"], focus_marker)
+              if execution["SAVE_MESH_PLOTS"] else None)
 
     # Read-only Docker preflight is delegated to the runner's existing helpers.
     # At future runtime this diagnoses Docker Desktop/mount access before CFD,
@@ -723,28 +843,44 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
         host_to_container_path(category, container_info)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         raise RuntimeError(f"Docker preflight failed; require an accessible writable bind mount: {error}") from error
-    check_metric_feasibility(mesh_data, parameters)
-    limits = determine_plot_limits(mesh_data, parameters["CHORD"])
     case = resolve_case_directory(PROJECT_ROOT, solver, mesh_path, config_path,
-                                  adaptation_path, dependencies)
+                                  adaptation_path, dependencies, execution=execution)
     # Existing case symlinks must also map to a writable bind mount.
     host_to_container_path(case, container_info)
     run = create_run_directory(case)
     location = "input snapshot preparation"
+    progress = WorkflowProgress(run, solver, started)
+    progress.update(actual_nodes=len(mesh_data[0]), total_cycles=len(parameters["SUBITER"]),
+                    total_steps=sum(parameters["SUBITER"]), max_passes=parameters["REMESH_MAX_ITER"],
+                    flow_iteration_limit=parameters["FLOW_ITER"][0])
     try:
         host_to_container_path(run, container_info)
         # Preserve originals separately from the local execution configuration.
         shutil.copy2(config_path, run / "reference_config.cfg")
         shutil.copy2(adaptation_path, run / "adaptation.cfg")
+        if workflow_path is None:
+            write_resolved_settings(run / "workflow.cfg", execution)
+        else:
+            shutil.copy2(workflow_path, run / "workflow.cfg")
         dependency_paths = snapshot_dependencies(dependencies, run)
         retained_dependencies = {key: run / value for key, value in dependency_paths.items()}
-        write_manifest(run, {"mesh": mesh_path, "reference_config": config_path,
-                             "adaptation_config": adaptation_path}, retained_dependencies, container_info)
+        manifest = write_manifest(
+            run, {"mesh": mesh_path, "reference_config": run / "reference_config.cfg",
+                  "adaptation_config": run / "adaptation.cfg", "workflow_config": run / "workflow.cfg"},
+            retained_dependencies, container_info, parameters, execution=execution,
+            workflow_origin="input_snapshot" if workflow_path else "resolved_legacy",
+        )
+        if execution["MONITOR"]:
+            progress.launch("--configured")
         print_workflow_summary(mesh_path, config_path, adaptation_path, parameters, solver, case, run)
+        print(f"Workflow configuration: {workflow_path or 'legacy settings'}\n"
+              f"MPI ranks: {execution['MPI_RANKS']}\n"
+              f"Live monitoring: {'enabled' if execution['MONITOR'] else 'disabled'}", flush=True)
         reference = run / "reference_config.cfg"
         sensor = parameters["SENSOR"]
         collection = []
         total_adaptation_time = 0.0
+        total_remeshing_time = 0.0
         total_cfd_time = 0.0
         global_step = 0
         context = {"solver": solver, "case_name": case.name, "run_id": run.name, "sensor": sensor}
@@ -762,30 +898,41 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
         shutil.copy2(mesh_path, current_mesh)
         local_config = prepare_cfd_config(reference, current_mesh, parameters["FLOW_ITER"][0],
                                           baseline, solver, sensor, retained_dependencies)
-        print("[2/3] Generating baseline mesh plot", flush=True)
-        timer = time.perf_counter()
-        plot_mesh(current_mesh, baseline / "mesh.png", limits=limits, solver=solver,
-                  case_name=case.name, cycle=0, subiteration=0, global_step=0,
-                  target_nodes=None, sensor=sensor)
-        plot_time = time.perf_counter() - timer
+        plot_time = 0.
+        if execution["SAVE_MESH_PLOTS"]:
+            print("[2/3] Generating baseline mesh plot", flush=True)
+            progress.update(phase="post-processing")
+            timer = time.perf_counter()
+            plot_mesh(current_mesh, baseline / "mesh.png", limits=limits, solver=solver,
+                      case_name=case.name, cycle=0, subiteration=0, global_step=0,
+                      target_nodes=None, sensor=sensor)
+            plot_time = time.perf_counter() - timer
         print("[3/3] Running CFD simulation", flush=True)
+        progress.update(phase="CFD", cfd_status="running", initialization_strategy="cold start")
         timer = time.perf_counter()
-        run_simulation(current_mesh, local_config, log_path=baseline / "su2.log")
+        run_simulation(current_mesh, local_config, log_path=baseline / "su2.log", **solver_options)
         cfd_time = time.perf_counter() - timer
+        progress.update(phase="post-processing", cfd_seconds=cfd_time, cfd_status="checking outputs")
         current_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
             current_mesh, baseline, sensor, parameters["FLOW_ITER"][0])
+        record_su2_version(run, manifest, baseline / "su2.log")
         total_cfd_time += cfd_time
-        collection.append((0, vtu))
+        progress.update(cfd_status=cfd_diagnostics["cfd_convergence_status"])
+        if execution["SAVE_PVD"]:
+            collection.append((0, vtu))
         append_history(run / "adaptation_history.csv", {
             **context, **cfd_diagnostics, "global_step": 0, "cycle": 0, "subiteration": 0,
             "actual_nodes": len(mesh_data[0]), "actual_triangles": len(mesh_data[1]),
             "flow_iteration_limit": parameters["FLOW_ITER"][0], "plot_runtime_seconds": plot_time,
+            "initialization_strategy": "cold_start",
             "cfd_runtime_seconds": cfd_time, "total_runtime_seconds": time.perf_counter() - step_started,
             "mesh_path": current_mesh.relative_to(run).as_posix(),
             "restart_path": current_solution.relative_to(run).as_posix(),
             "vtu_path": vtu.relative_to(run).as_posix(),
         })
-        write_pvd_collection(run / "adaptation.pvd", collection)
+        if execution["SAVE_PVD"]:
+            write_pvd_collection(run / "adaptation.pvd", collection)
+        nodes, triangles = len(mesh_data[0]), len(mesh_data[1])
         del mesh_data
 
         # Invariant at each loop entry: current_solution belongs to current_mesh.
@@ -803,6 +950,11 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                 location = f"cycle {cycle}, subiteration {subiteration}, global step {global_step}"
                 directory = cycle_directory / f"subiter_{subiteration:02d}"
                 directory.mkdir()
+                progress.update(cycle=cycle, subiteration=subiteration, step=global_step,
+                                directory=directory.relative_to(run).as_posix(), phase="extraction",
+                                target_nodes=budget, actual_nodes=nodes, cfd_status="pending",
+                                remeshing_status="pending", flow_iteration_limit=parameters["FLOW_ITER"][c],
+                                initialization_strategy="pending", transfer_status=None, transfer_seconds=None)
                 step_started = time.perf_counter()
                 print("\n" + "=" * 60 + f"\nCYCLE {cycle}/{len(parameters['SUBITER'])} - "
                       f"SUBITERATION {subiteration}/{parameters['SUBITER'][c]}\n" + "=" * 60)
@@ -818,9 +970,17 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                 extraction_time = time.perf_counter() - timer
 
                 print("[2/4] Adapting mesh", flush=True)
+                progress.update(phase="metric construction")
                 timer = time.perf_counter()
                 new_mesh = directory / "mesh.su2"
                 diagnostics = {}
+                remeshing_started = None
+
+                def mark_remeshing():
+                    nonlocal remeshing_started
+                    progress.update(phase="remeshing", remeshing_status="running")
+                    remeshing_started = time.perf_counter()
+
                 status = mesh_adaptation(
                     input_path=npz_path, target_nodes=budget, epsilon=parameters["EPSILON"],
                     p=parameters["P_NORMS"][c], h_min=h_min, h_max=h_max,
@@ -829,29 +989,94 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                     split_threshold=parameters["SPLIT_THRESHOLD"],
                     max_iterations=parameters["REMESH_MAX_ITER"], output_path=new_mesh,
                     diagnostics=diagnostics,
+                    history_path=(cycle_directory / "remeshing_history.csv"
+                                  if execution["SAVE_REMESHING_HISTORY"] else None),
+                    save_distributions=execution["SAVE_DISTRIBUTIONS"],
+                    stage=solver, cycle=cycle, subiteration=subiteration, on_remeshing=mark_remeshing,
+                    boundary_reference=boundary_reference, convergence=convergence,
+                    interior_convergence=execution["REMESH_INTERIOR_CONVERGENCE"],
+                    boundary_relocation=execution["BOUNDARY_RELOCATION"],
                 )
                 adaptation_time = time.perf_counter() - timer
-                if status not in ("converged", "stationary", "iteration_limit"):
+                total_remeshing_time += time.perf_counter() - remeshing_started
+                progress.update(phase="post-processing", remeshing_seconds=total_remeshing_time,
+                                remeshing_status=status)
+                if status not in ("converged", "stationary", "iteration_limit", "strict_convergence",
+                                  "constrained_convergence", "interior_convergence", "stagnation"):
                     raise ValueError(f"Unknown remeshing status: {status}")
-                adapted_data = validate_mesh(new_mesh)
+                try:
+                    adapted_data = validate_mesh(new_mesh)
+                    if boundary_reference is not None:
+                        boundary_reference.match(adapted_data[0], adapted_data[2], adapted_data[3])
+                except ValueError as error:
+                    raise MeshValidationError(str(error)) from error
                 nodes, triangles = len(adapted_data[0]), len(adapted_data[1])
                 del adapted_data
-                if status != "converged":
-                    print(f"Remeshing status: {status}; metric remeshing is not fully converged.", flush=True)
-                print("[3/4] Generating mesh plot", flush=True)
-                timer = time.perf_counter()
-                plot_mesh(new_mesh, directory / "mesh.png", limits=limits, solver=solver,
-                          case_name=case.name, cycle=cycle, subiteration=subiteration,
-                          global_step=global_step, target_nodes=budget, sensor=sensor)
-                plot_time = time.perf_counter() - timer
+                if status == "constrained_convergence":
+                    print("Remeshing satisfied the configured geometry-constrained tolerances.", flush=True)
+                elif status == "interior_convergence":
+                    print("Pure interior convergence reached; boundary-adjacent metric defects may remain.", flush=True)
+                elif status not in ("converged", "strict_convergence"):
+                    print(f"Remeshing ended with {status}.", flush=True)
+                plot_time = 0.
+                if execution["SAVE_MESH_PLOTS"]:
+                    print("[3/4] Generating mesh plot", flush=True)
+                    timer = time.perf_counter()
+                    plot_mesh(new_mesh, directory / "mesh.png", limits=limits, solver=solver,
+                              case_name=case.name, cycle=cycle, subiteration=subiteration,
+                              global_step=global_step, target_nodes=budget, sensor=sensor)
+                    plot_time = time.perf_counter() - timer
+                restart, transfer_path, transfer = None, None, {}
+                strategy = "cold_start"
+                if warm_gamma is not None:
+                    restart = directory / "solution_flow.csv"
+                    transfer_path = directory / "solution_transfer.json"
+                    strategy = "warm_restart"
+                    transfer.update(
+                        source_mesh=current_mesh.relative_to(run).as_posix(),
+                        source_solution=current_solution.relative_to(run).as_posix(),
+                        source_cfd_status=cfd_diagnostics["cfd_convergence_status"],
+                        target_mesh=new_mesh.relative_to(run).as_posix(),
+                        target_restart=restart.relative_to(run).as_posix(),
+                        initialization_strategy=strategy, solver_validation="pending",
+                    )
+                    progress.update(phase="solution transfer", transfer_status="running",
+                                    initialization_strategy="warm restart")
+                    try:
+                        transfer_euler_restart(current_mesh, current_solution, new_mesh, restart,
+                                               warm_gamma, transfer)
+                    except (OSError, ValueError) as error:
+                        transfer["error"] = str(error)
+                        progress.update(transfer_status="failed")
+                        raise
+                    finally:
+                        transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
+                    progress.update(transfer_status="ready", transfer_seconds=transfer["transfer_seconds"])
                 local_config = prepare_cfd_config(reference, new_mesh, parameters["FLOW_ITER"][c],
-                                                  directory, solver, sensor, retained_dependencies)
+                                                  directory, solver, sensor, retained_dependencies,
+                                                  restart=restart)
                 print("[4/4] Running CFD simulation", flush=True)
+                progress.update(phase="CFD", actual_nodes=nodes, cfd_status="running",
+                                initialization_strategy=strategy.replace("_", " "))
                 timer = time.perf_counter()
-                run_simulation(new_mesh, local_config, log_path=directory / "su2.log")
-                cfd_time = time.perf_counter() - timer
-                new_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
-                    new_mesh, directory, sensor, parameters["FLOW_ITER"][c])
+                try:
+                    run_simulation(new_mesh, local_config, log_path=directory / "su2.log", **solver_options)
+                    cfd_time = time.perf_counter() - timer
+                    progress.update(phase="post-processing", cfd_seconds=total_cfd_time + cfd_time,
+                                    cfd_status="checking outputs")
+                    new_solution, vtu, cfd_diagnostics = verify_cfd_outputs(
+                        new_mesh, directory, sensor, parameters["FLOW_ITER"][c])
+                    if transfer_path is not None:
+                        verify_restart_log(directory / "su2.log", restart)
+                        transfer["solver_validation"] = "outputs_verified"
+                        transfer["target_cfd_status"] = cfd_diagnostics["cfd_convergence_status"]
+                except Exception as error:
+                    if transfer_path is not None:
+                        transfer.update(solver_validation="failed", solver_error=str(error))
+                    raise
+                finally:
+                    if transfer_path is not None:
+                        transfer_path.write_text(json.dumps(transfer, indent=2) + "\n", encoding="utf-8")
                 step_time = time.perf_counter() - step_started
 
                 # The NPZ describes the previous pair, while mesh.su2 and the
@@ -867,6 +1092,8 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                     "split_threshold": parameters["SPLIT_THRESHOLD"],
                     "remesh_max_iterations": parameters["REMESH_MAX_ITER"],
                     "flow_iteration_limit": parameters["FLOW_ITER"][c], "remeshing_status": status,
+                    "initialization_strategy": strategy, "transfer_seconds": transfer.get("transfer_seconds"),
+                    "transfer_report": transfer_path.relative_to(run).as_posix() if transfer_path else "",
                     "extraction_runtime_seconds": extraction_time,
                     "adaptation_runtime_seconds": adaptation_time, "plot_runtime_seconds": plot_time,
                     "cfd_runtime_seconds": cfd_time, "total_runtime_seconds": step_time,
@@ -875,16 +1102,20 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
                     "vtu_path": vtu.relative_to(run).as_posix(),
                 }
                 append_history(run / "adaptation_history.csv", record)
-                collection.append((global_step, vtu))
-                cycle_collection.append((global_step, vtu))
-                write_pvd_collection(run / "adaptation.pvd", collection)
-                write_pvd_collection(cycle_directory / f"cycle_{cycle:02d}.pvd", cycle_collection)
+                if execution["SAVE_PVD"]:
+                    collection.append((global_step, vtu))
+                    cycle_collection.append((global_step, vtu))
+                    write_pvd_collection(run / "adaptation.pvd", collection)
+                    write_pvd_collection(cycle_directory / f"cycle_{cycle:02d}.pvd", cycle_collection)
                 current_mesh, current_solution = new_mesh, new_solution
                 total_adaptation_time += adaptation_time
                 total_cfd_time += cfd_time
+                progress.update(cfd_status=cfd_diagnostics["cfd_convergence_status"])
                 print(f"Actual vertices: {nodes}\nActual triangles: {triangles}\nRemeshing status: {status}\n"
                       f"Adaptation runtime: {adaptation_time:.3f} s\nCFD runtime: {cfd_time:.3f} s\n"
                       f"Total step runtime: {step_time:.3f} s\nStep completed.", flush=True)
+
+            progress.update(completed_cycles=cycle)
 
         print("\n" + "=" * 60 + "\nWORKFLOW COMPLETED\n" + "=" * 60)
         print(f"CFD solver: {solver}\nSimulation case: {case.name}\nRun identifier: {run.name}\n"
@@ -893,13 +1124,26 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
               f"Total adaptation time: {total_adaptation_time:.3f} s\nTotal CFD time: {total_cfd_time:.3f} s\n"
               f"Total workflow time: {time.perf_counter() - started:.3f} s\n"
               f"Results directory: {run}\nFinal mesh: {current_mesh}\nFinal restart: {current_solution}\n"
-              f"Final CFD solution: {vtu}\nGlobal ParaView animation: {run / 'adaptation.pvd'}\n"
+              f"Final CFD solution: {vtu}\n"
               f"Workflow history: {run / 'adaptation_history.csv'}", flush=True)
+        if execution["SAVE_PVD"]:
+            print(f"Global ParaView animation: {run / 'adaptation.pvd'}", flush=True)
+        progress.update(phase="complete", status="completed")
+        if execution["EXPORT_FIGURES"]:
+            scope = "all" if execution["EXPORT_DETAILED_FIGURES"] else "workflow"
+            progress.launch("--configured", "--export", scope)
         return run
     except BaseException as error:
         # KeyboardInterrupt is deliberately included; retain every partial file.
         # Cleanup of a solver/container is exclusively the runner's concern.
         message = f"Workflow stopped at {location}: {type(error).__name__}: {error}\nResults retained: {run}\n"
+        failure = {"status": "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"}
+        if isinstance(error, MeshValidationError):
+            failure["remeshing_status"] = "invalid_mesh"
+        elif progress.state["phase"] in ("metric construction", "remeshing") \
+                and not isinstance(error, (KeyboardInterrupt, OSError)):
+            failure["remeshing_status"] = "numerical_failure"
+        progress.update(**failure)
         print(message, file=sys.stderr, flush=True)
         try:
             (run / "failure.txt").write_text(message, encoding="utf-8")
@@ -909,16 +1153,21 @@ def adaptive_workflow(mesh_path, config_path, adaptation_config_path):
 
 
 def main():
-    """Expose the three sequential prompts or accept exactly three arguments."""
+    """Accept four paths or prompt for them; keep a legacy three-path invocation."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="*", metavar="PATH",
-                        help="Initial mesh, reference CFD config and adaptation config, in that order.")
+                        help="Initial mesh, native SU2 config, adaptation.cfg and workflow.cfg, in that order.")
+    parser.add_argument("--monitor", action=argparse.BooleanOptionalAction, default=None,
+                        help="Deprecated, for the legacy three-path invocation only. Use MONITOR in workflow.cfg.")
     arguments = parser.parse_args()
-    if len(arguments.paths) not in (0, 3):
-        parser.error("Provide all three positional paths or none of them.")
+    if len(arguments.paths) not in (0, 3, 4):
+        parser.error("Provide the four input paths or none. Three paths select legacy mode.")
+    if len(arguments.paths) != 3 and arguments.monitor is not None:
+        parser.error("Set MONITOR in workflow.cfg instead of using --monitor or --no-monitor.")
     try:
         if arguments.paths:
-            mesh_path, config_path, adaptation_path = arguments.paths
+            mesh_path, config_path, adaptation_path, *rest = arguments.paths
+            workflow_path = rest[0] if rest else None
         else:
             print("=" * 60 + "\nAUTOMATED ANISOTROPIC CFD MESH ADAPTATION\n" + "=" * 60)
             mesh_path, mesh_data = request_input_file(
@@ -931,7 +1180,8 @@ def main():
             adaptation_path, _ = request_input_file(
                 "\nEnter the adaptation configuration path:", {".cfg", ".txt"}, read_adaptation_config)
             print("Adaptation configuration successfully loaded.", flush=True)
-        adaptive_workflow(mesh_path, config_path, adaptation_path)
+            workflow_path = input("\nEnter the workflow configuration path:\n> ")
+        adaptive_workflow(mesh_path, config_path, adaptation_path, workflow_path, monitor=arguments.monitor)
     except (KeyboardInterrupt, EOFError):
         print("\nWorkflow interrupted. Existing results have been retained.", file=sys.stderr)
         return 130

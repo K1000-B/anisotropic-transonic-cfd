@@ -1,3 +1,4 @@
 # Preserve the native Gmsh SU2 export, whose boundary lines end with spaces.
 01_baseline_mesh/reference/*.su2 whitespace=-blank-at-eol
-04_euler_simulations/NACA0012_Harris_M0791_AOAm014/baseline.su2 whitespace=-blank-at-eol
+01_baseline_mesh/geometry/baseline.su2 whitespace=-blank-at-eol
+04_euler_simulations/*/baseline.su2 whitespace=-blank-at-eol

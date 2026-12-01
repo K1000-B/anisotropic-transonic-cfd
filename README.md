@@ -2,7 +2,7 @@
 
 Scientific project investigating Hessian-based anisotropic triangular mesh adaptation for transonic airfoil shock capture, followed by an assessment of viscous effects and boundary-layer resolution.
 
-**Status:** a native parametric NACA 0012 baseline mesh was generated and geometrically verified (7154 nodes, 13702 triangles). Three elementary Python programs, an automated orchestrator, seven analytical metric regressions and an [exploratory Euler case](04_euler_simulations/NACA0012_Harris_M0791_AOAm014/README.md) are present. Log-screening and metric-coverage fixes have targeted test evidence. Complete workflow verification, numerical uncertainty assessment and experimental validation remain pending. See [project status](docs/project-status.md) for the evidence boundaries.
+**Status:** a native parametric NACA 0012 baseline mesh was generated and geometrically verified (7154 nodes, 13702 triangles). Three elementary Python programs, an automated orchestrator, seven analytical metric regressions and an [exploratory Euler case](04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER/README.md) are present. Log-screening and metric-coverage fixes have targeted test evidence. Complete workflow verification, numerical uncertainty assessment and experimental validation remain pending. See [project status](docs/project-status.md) for the evidence boundaries.
 
 ## Scientific approach
 
@@ -26,20 +26,22 @@ The sequence is theoretical analysis and code verification, Euler solution/adapt
 
 The four-program architecture is `adaptive_workflow.py` calling `run_simulation.py`, `extract_solution.py` and `mesh_adaptation.py` directly. Host Python performs orchestration, extraction, adaptation, plotting and CSV/PVD management. Only SU2 CFD resolution runs inside the existing Docker container. The elementary sources remain in stage 02; they are not duplicated between cases or moved to a new package.
 
-Each simulation case normally contains `baseline.su2`, `config.cfg`, `adaptation.cfg` and its own `results/run_001/`, `run_002/`, etc. The reference CFD configuration identifies Euler or RANS automatically. External/differently located inputs are snapshotted without altering originals. Each run retains baseline and cycle/subiteration meshes, configurations, restart/VTU/history outputs, plots, provenance and global/cycle PVD collections. No example case or numerical output was created in Mission 03.
+Each case contains `baseline.su2`, `config.cfg`, `adaptation.cfg` and `workflow.cfg`. These configurations own the native SU2 settings, scientific adaptation controls, and execution options respectively. Each run snapshots those inputs, then writes its own mesh, restart, VTU, history and provenance files under the case's `results/run_NNN/`.
 
-## Future execution
+## Run the adaptive workflow
 
-Use the existing `.PROJECT_CFDvenv` and verify interpreter identity according to [environment.md](docs/environment.md) before executing project Python. In a separate user testing session, from the checkout root:
+Use the existing `.PROJECT_CFDvenv` and verify interpreter identity according to [environment.md](docs/environment.md). From the checkout root:
 
 ```bash
-source .PROJECT_CFDvenv/bin/activate
-python 03_adaptive_workflow/adaptive_workflow.py
+case_dir=04_euler_simulations/NACA0012_Harris_Ma0p76_AOA2p88deg_EULER
+.PROJECT_CFDvenv/bin/python -B 03_adaptive_workflow/adaptive_workflow.py \
+  "$case_dir/baseline.su2" "$case_dir/config.cfg" \
+  "$case_dir/adaptation.cfg" "$case_dir/workflow.cfg"
 ```
 
-The program asks for the mesh, reference CFD configuration and adaptation configuration one at a time. Optional non-interactive execution accepts exactly those three positional paths. The complete parameter format, output tree, dependency handling, error behavior and pending runtime checks are in the [workflow user guide](03_adaptive_workflow/README.md). These commands were not executed during Mission 03.
+Set `MONITOR`, `MPI_RANKS`, `WARM_RESTART` and optional exports in the case's workflow file. Running with no arguments prompts for all four paths. [Parameter reference and legacy migration](docs/workflow-configuration.md) · [Workflow guide](03_adaptive_workflow/README.md)
 
-The intended environment is native macOS project Python with NumPy/Matplotlib, the existing `su2-docker` container and SU2 8.5.0. Historical runtime qualification does not establish integration of this new source. AMD64 SU2 executes under emulation on ARM64; high-level container `SU2` Python tools lack internal NumPy, and are not used by this workflow. Nothing was installed or changed in the container.
+The workflow uses native macOS project Python with NumPy and Matplotlib, and the existing `su2-docker` container with SU2 8.5.0. The four-rank Euler warm-start path was qualified in the container's AMD64 execution environment on ARM64. [Qualification and numerical limits](docs/mission-03-verification.md)
 
 ## Project documentation
 
@@ -48,6 +50,7 @@ The intended environment is native macOS project Python with NumPy/Matplotlib, t
 | [AGENTS.md](AGENTS.md) | Collaboration, session entry, scope and publication rules |
 | [Scientific framework](docs/scientific-framework.md) | Implemented method, scientific roadmap and unresolved choices |
 | [Workflow](docs/workflow.md) | Execution architecture, Git, provenance and result retention |
+| [Workflow configuration](docs/workflow-configuration.md) | Configuration inventory, options, defaults and migration |
 | [Environment](docs/environment.md) | Historical observations, intended execution domains and limitations |
 | [Project status](docs/project-status.md) | Current implementation and verification status, next actions |
 

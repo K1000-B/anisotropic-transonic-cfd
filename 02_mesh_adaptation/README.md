@@ -1,6 +1,6 @@
 # Elementary extraction, adaptation and CFD programs
 
-These three authoritative programs are called directly by [adaptive_workflow.py](../03_adaptive_workflow/adaptive_workflow.py). They remain in this directory; no package relocation or duplicate implementation is required. Their presence does not establish runtime or numerical validation. Mission 03 made only the compatibility changes described below and performed static inspection.
+These three authoritative programs are called directly by [adaptive_workflow.py](../03_adaptive_workflow/adaptive_workflow.py). They remain in this directory; no package relocation or duplicate implementation is required. The original Mission 03 review was static. The remeshing rewrite has separate runtime verification and benchmark evidence below.
 
 ## Solution extraction
 
@@ -33,7 +33,8 @@ No scalar/coordinate normalization or solution interpolation is performed. NPZ i
 mesh_adaptation(input_path, target_nodes, epsilon, p, h_min, h_max,
                 max_aspect_ratio, collapse_threshold, split_threshold,
                 max_iterations, output_path='adapted_mesh.su2', *,
-                diagnostics=None)
+                diagnostics=None, history_path=None, stage="standalone",
+                cycle=1, subiteration=1, on_remeshing=None)
 ```
 
 [mesh_adaptation.py](mesh_adaptation.py) consumes the seven-array NPZ and explicit metric/remeshing parameters, writes a new SU2 mesh and returns `converged`, `stationary` or `iteration_limit`. `p`, `target_nodes` and `max_iterations` are positive integers; lengths use mesh coordinate units, epsilon uses scalar-Hessian units, and edge thresholds are dimensionless metric lengths. Dependencies are NumPy and the standard library.
@@ -44,37 +45,41 @@ The existing method uses double P1 recovery, Hessian symmetrisation, absolute ei
 
 The optional `diagnostics` dictionary is a backward-compatible observation interface added in Mission 03. The internal `adapt_mesh(..., max_iterations, diagnostics=None)` forwards already computed final metric/physical quality statistics, metric-edge RMS deviation from one, short/long edge counts and frozen-edge violations; operation counts accumulate across passes. The public wrapper adds bounded complexity and relative complexity error. Neither return contract nor numerical choices change. No value is inferred from unavailable diagnostics.
 
-### Source-domain coverage safeguards
+The optional `history_path` enables pass histories, boundary-marker statistics and the latest distribution snapshot. The CLI exposes this as `--history`. The workflow supplies the Euler/RANS stage, cycle and subiteration, and uses the optional phase callback when remeshing begins. [Indicator definitions and monitoring commands](../docs/remeshing-monitoring.md).
 
-A subsequent robustness repair addresses interval-clipping sensitivity and candidate acceptance. If both segment endpoints belong to one source triangle under the existing `BARY_TOL`, triangle convexity permits direct integration of that triangle's affine P1 metric over the full segment. Endpoint barycentric weights receive the same roundoff cleanup as pointwise metric evaluation. Otherwise the original multi-triangle interval decomposition is retained, including rejection of uncovered segments. The tolerance is not increased and no nearest-triangle fallback or metric extrapolation is introduced.
+### Working mesh and fixed source metric
 
-Metric midpoint and length now use the same canonical endpoint order and cached decomposition. Every new or geometrically modified candidate edge must have source-metric coverage before a split, collapse, swap or relocation can be committed. Unsupported candidate edges are rejected by the existing local validation handler. The pre-existing length-growth limits still apply only to the operations that previously requested them; no new length threshold is imposed on splits/swaps.
+`MetricField` owns the immutable source coordinates, triangle adjacency, barycentric maps and nodal tensors. `Mesh` maintains compact vertex, edge and triangle arrays with geometric capacity growth and reusable inactive slots. It records vertex-to-triangle incidence and two edge owners, and caches nodal metrics, integrated edge lengths, metric midpoints, triangle areas and mean-ratio qualities. Edge generations distinguish recycled slots from the IDs in an operation snapshot. Only export compacts the numbering.
 
-An actual working-edge evaluation failure still stops execution. Its message identifies the metric operation, working vertex IDs and boundary tag (`interior` for an unmarked edge); coverage errors also report endpoints, the uncovered parameter interval, gap/tolerance and candidate-triangle count. Proposed swap diagonals are evaluated as candidates: an unsupported proposal is rejected without treating it as a corrupt committed edge. These numerical safeguards preserve the fixed source metric, optimal-metric formulas and boundary policy.
+At initialization, vectorized endpoint integration covers every original source edge. A candidate segment within a single source triangle uses the same analytical integral. Otherwise the Straight Walk follows the exit face to the next source triangle and integrates each affine piece. An axis-aligned bounding-box hierarchy supports point location and segment clipping at ambiguous crossings, including source vertices, nearly tangent segments and coincident source edges. Clipping checks continuous coverage of the entire segment. It first uses geometric crossings with roundoff cleanup at endpoints, then the existing barycentric tolerance for ambiguous cases. A real exterior gap rejects the candidate.
 
-Subsequent explicitly authorized testing reproduced an endpoint-roundoff failure: pointwise metric evaluation allowed `w >= -BARY_TOL`, while non-flat interval clipping imposed `w >= 0`. A small negative barycentric roundoff error could therefore become a larger false gap in segment parameter space. Both operations now use `w >= -BARY_TOL`; interval endpoint weights use the same nonnegative normalization as point evaluation. The tolerance value is unchanged. Signed slopes distinguish increasing/decreasing/constant constraints independently of that containment tolerance.
+The metric midpoint is obtained by inverting the integral on its affine piece. A split restricts the parent's cached integration intervals to its two children, which inherit half of the parent's metric length. Moves resample the immutable source metric at the new position. The metric-weighted relocation stencil still uses the metric at each arithmetic edge midpoint.
 
-The existing spatial grid now filters candidates by overlapping triangle/segment boxes before barycentric calculations. Triangle boxes are conservatively padded for the same barycentric tolerance; this broad-phase filter does not replace geometric containment checks. Metric integrands are computed only for triangles actually traversed. Test evidence and remaining limits belong to [project status](../docs/project-status.md).
-
-`tests/test_metric_field.py` supplies seven standard-library unittest regressions: near-tangent multi-triangle roundoff, an analytical affine-metric integral, nonuniform metric midpoint, source-edge alignment, real exterior rejection, a true domain gap and source-array preservation. No CFD data or new dependency is needed. From the repository root, using the interpreter identity check in [environment.md](../docs/environment.md), run `.PROJECT_CFDvenv/bin/python -B tests/test_metric_field.py -v`; the test file also checks its interpreter before scientific imports.
+`Remesher` evaluates geometry, topology and metric constraints for each candidate cavity before committing its connectivity and properties. Relocation reuses a fixed reference cavity during backtracking. The original split, collapse, swap and relocation sequence, thresholds, quality definition and stopping rules are retained. `MeshAdaptation` runs those passes and reports the existing diagnostics. Differences in floating-point accumulation, midpoint inversion and deterministic ordering can change individual edits.
 
 ### Boundary policy
 
-`airfoil` and `farfield` vertices are protected. Their coordinates and frozen edges are preserved by the existing algorithm. Outlet-only vertices are not protected; outlet edits remain constrained to the existing straight boundary geometry. Shared outlet/farfield endpoints remain protected. The `outlet` marker and all physical boundary markers remain necessary in the exported mesh. The algorithm also freezes non-outlet boundary edges, checks boundary topology and area conservation, and rejects invalid final triangles. The workflow neither rebuilds the boundary nor changes this policy.
+The workflow keeps the original polygonal segments, vertices and marker assignments throughout adaptation. It permits subdividing and coarsening each segment above its baseline minimum, and permits eligible interior-to-boundary collapses towards an unchanged boundary endpoint. A standalone invocation opts in with `--baseline-mesh` using the same original mesh at every call. Standalone calls without a reference retain the fixed boundary policy. [Geometry, convergence and controls](../docs/boundary-adaptation.md).
 
-No hybrid boundary-layer or quadrilateral support is implemented. Large-mesh performance, mathematical code verification and complete adaptation behavior remain to be assessed separately; inspecting safeguards does not establish their runtime correctness.
+With `BOUNDARY_RELOCATION=YES`, the workflow also tests safeguarded metric-midpoint moves of adaptive marked vertices along their original segments. The elementary Python interface accepts the optional keyword `boundary_relocation=True` with a baseline reference. Permanent vertices retain their fixed coordinates.
+
+With practical convergence, the optional interior criterion assesses edges whose incident triangles have no marked boundary vertices. Global validity and zero unresolved marked edge violations are required. The earlier non-marked edge diagnostics remain available. [Interior status and CSV populations](../docs/interior-convergence.md).
+
+### Verification and performance
+
+Run `.PROJECT_CFDvenv/bin/python -B -m unittest discover -s tests -v` from the repository root after the interpreter check in [environment.md](../docs/environment.md). The tests cover analytical reconstruction and integration, metric bounds, topology, fixed geometry, active caches, slot reuse, the public CLI and the SU2 round trip through the workflow's host reader. [The benchmark report](../docs/remesher-benchmark.md) records measurements, the reference comparison and the solver-qualification status.
 
 ## Docker CFD runner
 
 ```python
-run_simulation(mesh_path, config_path, *, log_path=None)
+run_simulation(mesh_path, config_path, *, log_path=None, n_cores=4)
 ```
 
-[run_simulation.py](run_simulation.py) requires an existing mesh and `.cfg` accessible through a writable bind mount of `su2-docker`. It returns `None`; SU2 writes into the configuration directory, subject to configured filenames. It uses only the standard library and the Docker CLI. It inspects the existing container, selects the most specific matching host bind mount, rejects read-only access, maps paths, creates a temporary local configuration and runs synchronous serial `SU2_CFD`.
+[run_simulation.py](run_simulation.py) requires an existing mesh and `.cfg` accessible through a writable bind mount of `su2-docker`. It returns `None`; SU2 writes into the configuration directory, subject to configured filenames. It uses only the standard library and the Docker CLI. It inspects the existing container, selects the most specific matching host bind mount, maps paths, creates a temporary local configuration and runs `SU2_CFD` synchronously through `mpirun`.
 
 If initially stopped, the container is started for the solve and stopped in `finally`. An already-running container is left running. Temporary launch configuration/PID markers are removed; scientific inputs and outputs are retained. Extraction/adaptation/plotting execute on the host, with no newly started container left running between solves. No image, mount, dependency or resource setting is changed.
 
-Mission 03 adds the documented non-interactive Python/MPI activation, optional terminal-plus-file output streaming, writable-mount checking and safe relative mesh naming for sibling workflow snapshots. On an exception, a unique invocation PID marker enables a guarded SIGTERM attempt against only the matching solver executable and working directory. A shutdown timeout is explicitly reported as unconfirmed; signal propagation and cleanup races require future Docker testing. Container start/stop failures may still require manual diagnosis. No MPI CFD parallelism or runtime timeout is introduced.
+The runner uses the documented non-interactive Python/MPI activation, optional terminal-plus-file output streaming, writable-mount checking and safe relative mesh naming for sibling workflow snapshots. On interruption, a unique invocation PID marker supports a guarded termination attempt. Full signal propagation and cleanup races remain unqualified.
 
 `log_path`, when supplied, must be a new file. The original two-argument call and CLI remain accepted. The runner makes no CFD-convergence claim from a zero exit code; the workflow inspects outputs, history and explicit solver messages. Non-interactive activation uses the container-specific path recorded in [environment.md](../docs/environment.md), not the high-level `SU2` Python package.
 

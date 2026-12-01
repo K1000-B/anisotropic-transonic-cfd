@@ -10,7 +10,7 @@ Quadrilateral or hybrid support in the adaptation algorithm is outside the main 
 
 ## Existing implementation and orchestration
 
-The scalar sensor is generic; Mach is the current configuration example, not a selected/validated scientific optimum. Extraction aligns nodal values using restart point IDs and, in the workflow, requires coordinate agreement with the current mesh. No missing physical quantity or transferred solution is reconstructed.
+The scalar sensor is generic. Mach is the current configuration example. Extraction aligns nodal values using restart point IDs and requires coordinate agreement with the current mesh. The optional steady Euler warm start transfers the four conservative components on the actual source triangulation, with a separate audit of physical admissibility and domain integrals. [Euler warm restart](euler-warm-restart.md)
 
 The existing differential reconstruction applies a P1 element-gradient solve and area-weighted nodal recovery, then differentiates and recovers the two gradient components again. It symmetrises the recovered Hessian. Its curvature tensor replaces Hessian eigenvalues by their absolute values bounded below by positive epsilon. Epsilon has scalar-Hessian units and is not a chord-relative length.
 
@@ -22,9 +22,11 @@ During one remeshing operation, the continuous P1 metric on the source mesh rema
 
 Source-domain robustness safeguards use triangle convexity to integrate an edge contained in one source triangle directly, with the same barycentric tolerance/roundoff cleanup as metric point evaluation. Other edges retain triangle-interval integration; both point and interval containment consistently use `w >= -BARY_TOL`, with nonnegative normalized endpoint weights. Length and midpoint evaluations share a canonical segment ordering, and every changed candidate edge is checked for source-metric coverage before a local edit is committed. These are implementation safeguards, not a changed Hessian/metric optimization or permission to extrapolate across a genuine domain gap. Analytical regressions verify integration and coverage behavior; complete adaptation and physical adequacy require separate evidence.
 
-Airfoil/farfield vertices and non-outlet frozen edges remain protected by the existing policy. Outlet-only vertices can adapt on the existing straight outlet geometry, with markers retained. The workflow adds no boundary reconstruction, external remesher, exact-node-count loop or solution transfer. A valid stationary/iteration-limited mesh may proceed with an explicit diagnostic; this is not a claim of metric convergence.
+The second refactoring preserves every original baseline segment, endpoint and marker while allowing refinement and coarsening of the intervening subdivision. Fixed boundary behavior remains available for historical comparison. Strict convergence still requires all edges to satisfy their thresholds and the minimum metric triangle quality. Practical convergence uses a separately identified population, after excluding defects proven unavoidable for the baseline subdivision. Stagnation and pass-limit outcomes remain distinct, and a valid mesh can proceed with those statuses recorded. [Boundary invariants and convergence definitions](boundary-adaptation.md).
 
-All solves, including baseline and the final adapted mesh, use fresh reference-flow initialisation. Physical/numerical CFD choices are preserved from the user reference configuration. Solver-reported iterative convergence, remeshing convergence, cycle stabilization, spatial convergence and model validation remain distinct. No simulation or numerical test was executed in Mission 03.
+The optional interior outcome applies the practical thresholds to triangles without a marked boundary vertex and to edges incident exclusively to those triangles. It additionally requires zero unresolved marked boundary violations and the existing global movement, topology activity and validity checks. Boundary-influenced defects remain in the global diagnostics and retain their earlier feasibility classifications. [Definition and verification](interior-convergence.md).
+
+The baseline solve uses fresh reference-flow initialization. Adapted Euler solves support the previous state transferred to the new mesh. Physical and numerical CFD choices come from the user reference configuration. Solver-reported iterative convergence, remeshing convergence, cycle stabilization, spatial convergence and model validation require distinct evidence.
 
 ## Roadmap
 
