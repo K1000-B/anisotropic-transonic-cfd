@@ -75,20 +75,17 @@ if ~isempty(ax)
 end
 say(C,'[04/08] Rediscretizing airfoil');
 [W,seg,frac,breaks] = discretizeWall(G,F,C);
-say(C,'[05/08] Constructing quadrilateral boundary layer');
-B = boundaryLayer(G,W,seg,frac,breaks,C);
-% Verify the entire BL (not just vertices) against the requested cavity.
-assert(loopContains(CavityCurve,B.front,tol),'Boundary layer exceeds the requested cavity. Adjust BL or cavity parameters.');
-if ~isempty(ax), viewMesh(ax(4),B.P,zeros(0,3),B.Q,originalWall,'Quadrilateral boundary layer',G); end
-
-say(C,'[06/08] Extracting strict cavity; preserving all cut triangles');
+say(C,'[05/08] Extracting strict cavity; preserving all cut triangles');
 [removed,outerIDs] = extractCavity(R,wallIDs,CavityCurve,tol);
 outer = R.P(outerIDs,:);
-assert(loopContains(outer,B.front,tol),'Boundary layer does not fit the discrete cavity. Cut triangles are preserved; adjust cavity/BL settings.');
 if ~isempty(ax)
     viewMesh(ax(3),R.P,R.T(~removed,:),zeros(0,4),originalWall,'Extracted cavity',G);
     hold(ax(3),'on'); plotLoop(ax(3),CavityCurve,'--r'); plotLoop(ax(3),outer,'-b'); drawnow limitrate;
 end
+say(C,'[06/08] Constructing quadrilateral boundary layer');
+B = boundaryLayer(G,W,seg,frac,breaks,C,CavityCurve,outer);
+if ~isempty(ax), viewMesh(ax(4),B.P,zeros(0,3),B.Q,originalWall,'Quadrilateral boundary layer',G); end
+
 % All newly generated nodes are appended. Original interface IDs are reused.
 P = [R.P;B.P];
 shift = size(R.P,1);
@@ -324,6 +321,8 @@ function frame=chordFrame(G)
 mid=(G.V+G.next)/2; mu=sum(mid.*G.len,1)/G.L;
 A=G.V-mu;B=G.next-mu;
 S=(A'*(A.*G.len)+B'*(B.*G.len))/3+(A'*(B.*G.len)+B'*(A.*G.len))/6;
+% Enforce covariance symmetry so roundoff cannot yield complex PCA axes.
+S=(S+S.')/2;
 [U,D]=eig(S);[~,j]=max(diag(D)); ex=U(:,j); ey=[-ex(2);ex(1)]; axes=[ex ey];
 uv=G.V*axes; lo=min(uv,[],1);hi=max(uv,[],1);
 frame=struct('axes',axes,'center',((lo+hi)/2)*axes','length',hi(1)-lo(1));
@@ -583,7 +582,7 @@ u(1)=s(1);u(end)=s(end);assert(all(diff(u)>tol),'Redistribution generated coinci
 end
 
 %% Quadrilateral boundary layer
-function B=boundaryLayer(G,W,seg,frac,breaks,C)
+function B=boundaryLayer(G,W,seg,frac,breaks,C,requestedCavity,discreteCavity)
 m=size(W,1);ng=size(G.V,1);D=C.distances;N=C.BL_N_LAYERS;
 prev=[ng 1:ng-1];dotn=sum(G.n(prev,:).*G.n,2);theta=atan2(cross2(G.n(prev,:),G.n),dotn);
 solidAngle=180-rad2deg(theta);fan=C.BL_FAN_ENABLE & theta>0 & solidAngle<C.BL_FAN_ANGLE;
@@ -607,6 +606,17 @@ for i=1:m
     id=cursor+(1:size(u,1));first(i)=id(1);last(i)=id(end);base(id,:)=repmat(W(i,:),numel(id),1);direction(id,:)=u;cursor=id(end);
 end
 assert(cursor==nfront,'Internal front indexing error.');
+% Check both fixed limits before allocating cells or checking every layer.
+% Even with all vertices inside, a front edge can cross a concave limit.
+finalFront=base+D(end)*direction;
+requestedIssue=cavityFitIssue(requestedCavity,finalFront,G.tol,'Requested cavity perimeter');
+discreteIssue=cavityFitIssue(discreteCavity,finalFront,G.tol,'Discrete interface of retained triangles');
+if ~isempty(requestedIssue)||~isempty(discreteIssue)
+    error('HybridMesh:BoundaryLayerDoesNotFit', ...
+        ['The %d-layer boundary layer (thickness %.8g) does not fit the fixed cavity.\n%s%s', ...
+         'Change the BL settings or explicitly change the cavity scales.'], ...
+        N,D(end),requestedIssue,discreteIssue);
+end
 P=zeros(m+nfront*N,2);P(1:m,:)=W;Q=zeros(m*N+nnz(fan)*C.BL_FAN_SIZE*(N-.5),4);count=0;
 for k=1:N
     off=m+(k-1)*nfront;idx=off+(1:nfront);P(idx,:)=base+D(k+1)*direction;V=P(idx,:);
@@ -634,8 +644,25 @@ for k=1:N
 end
 assert(count==size(Q,1),'Internal quad count error.');Q=orientQuads(P,Q);
 assert(positiveQuads(P,Q,G.tol),'Boundary layer contains inverted, degenerate or nonconvex quadrangles.');
-B=struct('P',P,'Q',Q,'wallIDs',(1:m)','frontIDs',(m+(N-1)*nfront+(1:nfront))','front',V);
+B=struct('P',P,'Q',Q,'wallIDs',(1:m)','frontIDs',(m+(N-1)*nfront+(1:nfront))');
 say(C,'  %d wall nodes, %d sharp-corner fans, %d quadrangles.',m,nnz(fan),size(Q,1));
+end
+
+function issue=cavityFitIssue(limit,front,tol,label)
+issue='';
+[inside,on]=inpolygon(front(:,1),front(:,2),limit(:,1),limit(:,2));
+if all(inside&~on)
+    if ~loopsIntersect(limit,front,tol),return;end
+    details='An edge of the final front crosses or touches the limit although its vertices are inside.';
+else
+    outside=find(~inside|on);
+    distance=nearestCurve(front(outside,:),curve(limit));
+    [overrun,i]=max(distance);
+    point=front(outside(i),:);
+    details=sprintf(['%d of %d front vertices are outside or on the limit. ', ...
+        'Largest vertex overrun: %.6g at (%.8g, %.8g).'],numel(outside),size(front,1),overrun,point);
+end
+issue=sprintf('%s. %s\n',label,details);
 end
 
 %% Anisotropic advancing fronts and final local stitching

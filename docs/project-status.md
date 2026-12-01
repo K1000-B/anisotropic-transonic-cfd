@@ -2,6 +2,10 @@
 
 Last updated: 2026-12-01.
 
+## Standalone RANS mesher
+
+MATLAB reproduced the 70-layer fixed-cavity failure and verified two explicit layer schedules that fit the same cavity on the local Euler mesh. The generator now reports both limits before constructing the layer cells. [Settings, geometry checks and reproduction](../05_rans_simulations/README.md#fixed-cavity-verification)
+
 ## Main integration
 
 The `refactor/mesh-adaptation-v2` implementation and current Euler case were merged into `main` with a merge commit. The merge preserves the workflow implementation, case inputs and per-case `results/run_NNN/` convention.
