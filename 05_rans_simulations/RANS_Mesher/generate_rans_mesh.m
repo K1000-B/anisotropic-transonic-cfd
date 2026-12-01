@@ -325,10 +325,16 @@ S=(A'*(A.*G.len)+B'*(B.*G.len))/3+(A'*(B.*G.len)+B'*(A.*G.len))/6;
 S=(S+S.')/2;
 [U,D]=eig(S);[~,j]=max(diag(D)); ex=U(:,j); ey=[-ex(2);ex(1)]; axes=[ex ey];
 uv=G.V*axes; lo=min(uv,[],1);hi=max(uv,[],1);
-frame=struct('axes',axes,'center',((lo+hi)/2)*axes','length',hi(1)-lo(1));
+span=hi-lo;
+frame=struct('axes',axes,'center',((lo+hi)/2)*axes','length',span(1),'halfSpan',span/2);
 end
 function V=cavityCurve(G,C)
-f=G.chordFrame; V=((G.V-f.center)*f.axes.*[C.CAVITY_SCALE_X C.CAVITY_SCALE_Y])*f.axes'+f.center;
+% Prescribe a rounded perimeter within the scaled chord-frame bounds.
+% Sampling the ellipse gives bounded straight constraints for cavity extraction.
+f=G.chordFrame;
+radii=f.halfSpan.*[C.CAVITY_SCALE_X C.CAVITY_SCALE_Y];
+angle=(0:511)'*(2*pi/512);
+V=([cos(angle) sin(angle)].*radii)*f.axes'+f.center;
 end
 function [dist,s,idx,t,n]=nearestCurve(X,G)
 % Exact nearest point on a polyline; memory O(number of query points).
