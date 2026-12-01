@@ -722,7 +722,8 @@ end
 %% Anisotropic advancing fronts and final local stitching
 function [P,T,ids,D]=advanceTransition(P,ids,outer,F,C,G)
 T=zeros(0,3);ids=ids(:);V=P(ids,:);O=curve(outer);n=size(V,1);hN=C.heights(end);
-D=struct('Fronts',0,'StopReason','', 'FirstHeightAchieved',false,'MinFirstHeightRatio',NaN,'FirstFrontMethod','none');
+D=struct('Fronts',0,'StopReason','', 'FirstHeightAchieved',false,'MinFirstHeightRatio',NaN, ...
+    'FirstFrontMethod','none','VertexOffsetFronts',0);
 % First strip: try an outward apex per BL edge. If the midpoint front
 % clips a corner or folds, try a vertex-offset front with split quads.
 A=curve(V);next=[2:n 1]';ii=(1:n)';
@@ -764,28 +765,43 @@ for iter=2:maxFronts
     [~,hn]=sampleMetric(F,V+.5*prevH.*nn,tt,nn,[A.len prevH]);
     wanted=min(r*prevH,max(prevH/r,hn));
     clearance=nearestCurve(V,O);step=min(wanted,.42*clearance./max(vecnorm(dir,2,2),1));
+    % A discontinuous source metric must not make adjacent points on the
+    % same front advance by very different distances.
+    step=gradeSizes(A.s(1:end-1),step,A.L,r);
     % Do not fill the last sliver with a succession of vanishing fronts.
     if any(step<max(16*G.tol,.15*wanted))||median(step./wanted)<.45
         D.StopReason='Remaining gap reserved for local stitching';break;
     end
-    ok=false;
+    ok=false;usedOffset=false;
+    ii=(1:n)';next=[2:n 1]';
+    offsetTriangles=[ii next n+next;ii n+next n+ii];
     for trial=1:4
         trialStep=step*0.65^(trial-1);provisional=V+trialStep.*dir;
         if signedArea(provisional)<=0||selfIntersect(provisional,G.tol)||~loopContains(outer,provisional,G.tol)||~loopContains(provisional,V,G.tol),continue;end
         B=curve(provisional);
-        new=rediscretizeFront(B,A,F,C,G);
-        if size(new,1)<3||size(new,1)>2e6,continue;end
-        % Both curves start at corresponding positions. Merge their cyclic
-        % order, using metric edge length as a tie-breaker near equal arc positions.
-        t=zipper(V,new,F,G.tol);
-        if ~isempty(t)&&validStrip(V,new,t,[V;new],outer,G.tol)
-            ok=true;break;
+        if D.VertexOffsetFronts==0
+            new=rediscretizeFront(B,A,F,C,G);
+            if size(new,1)>=3&&size(new,1)<=2e6
+                t=zipper(V,new,F,G.tol);
+                if validStrip(V,new,t,[V;new],outer,G.tol)
+                    ok=true;break;
+                end
+            end
+        end
+        % Keep the current tangential nodes if redistributing the next front
+        % cannot make a valid strip. Continue normal growth before stitching.
+        if validStrip(V,provisional,offsetTriangles,[V;provisional],outer,G.tol)
+            new=provisional;t=offsetTriangles;usedOffset=true;ok=true;break;
         end
     end
     if ~ok,D.StopReason='No valid next front; use local stitching';break;end
     nnew=size(new,1);map=[ids;(size(P,1)+(1:nnew))'];P=[P;new];
     T=[T;map(orientTriangles([V;new],t))];ids=map(n+1:end); %#ok<AGROW>
-    [~,sNew]=nearestCurve(new,B);prevH=interp1(B.s,[trialStep;trialStep(1)],min(B.L,max(0,sNew)),'linear');
+    if usedOffset
+        prevH=trialStep;D.VertexOffsetFronts=D.VertexOffsetFronts+1;
+    else
+        [~,sNew]=nearestCurve(new,B);prevH=interp1(B.s,[trialStep;trialStep(1)],min(B.L,max(0,sNew)),'linear');
+    end
     V=new;D.Fronts=D.Fronts+1;
     say(C,'  Transition front %d: %d nodes.',D.Fronts,nnew);
 end
@@ -905,11 +921,55 @@ for pass=0:3
     assert(size(local,1)+size(cand,1)<2e6,'Stitching point count exceeds safety limit.');
     local=[local;cand];map=[map;zeros(size(cand,1),1)];newCount=newCount+size(cand,1); %#ok<AGROW>
 end
+[local,t]=refineStitchNormal(local,t,E(m+1:end,:),C,G);
+map(end+1:size(local,1),1)=0;
 % Drop unused free points; fixed vertices necessarily occur in the constraints.
 used=unique(t(:));add=used(map(used)==0);map(add)=size(P,1)+(1:numel(add))';P=[P;local(add,:)];T=map(t);
 D=struct('ReusedEulerNodes',nnz(ismember(used,find(map0(ia)>0 & (1:numel(ia))'>m+n))), ...
     'InsertedNodes',numel(add),'RefinementCandidates',newCount,'Triangles',size(T,1));
 say(C,'  Stitching: %d triangles, %d added nodes.',size(T,1),numel(add));
+end
+function [P,T]=refineStitchNormal(P,T,outerEdges,C,G)
+% Split overlong internal edges in the wall-normal direction. The two
+% boundaries stay locked, including the first triangles at the Euler side.
+r=C.TRANSITION_GROWTH_RATIO-1;
+outerEdges=sort(outerEdges,2);
+for pass=1:5
+    [edges,counts,~,ic]=edgeIncidence(T,zeros(0,4));
+    outer=ismember(edges,outerEdges,'rows');
+    triangleEdges=reshape(ic,[],3);
+    protected=triangleEdges(any(outer(triangleEdges),2),:);
+    counts(protected(:))=0;
+    free=find(counts==2);
+    a=P(edges(free,1),:);b=P(edges(free,2),:);
+    mid=(a+b)/2;
+    [d,~,~,~,normal]=nearestCurve(mid,G);
+    limit=C.heights(end)+r*max(0,d-C.BL_THICKNESS);
+    split=abs(sum((b-a).*normal,2))>1.8*limit;
+    if ~any(split),break;end
+    assert(size(P,1)+nnz(split)<2e6,'Normal stitch refinement exceeds the safety point limit.');
+    added=zeros(size(edges,1),1);
+    added(free(split))=size(P,1)+(1:nnz(split))';
+    P=[P;mid(split,:)]; %#ok<AGROW>
+    M=reshape(added(ic),[],3);
+    count=sum(M>0,2);
+    unchanged=T(count==0,:);
+    parts=cell(3,1);
+    for j=1:3
+        k=mod(j,3)+1;
+        l=mod(k,3)+1;
+        one=count==1&M(:,j)>0;
+        two=count==2&M(:,j)>0&M(:,k)>0;
+        a=T(one,j);b=T(one,k);c=T(one,l);ab=M(one,j);
+        x=T(two,j);y=T(two,k);z=T(two,l);xy=M(two,j);yz=M(two,k);
+        parts{j}=[a ab c;ab b c;x xy z;xy yz z;xy y yz];
+    end
+    allSplit=count==3;
+    V=T(allSplit,:);midIDs=M(allSplit,:);
+    T=[unchanged;vertcat(parts{:}); ...
+        V(:,1) midIDs(:,1) midIDs(:,3); V(:,2) midIDs(:,2) midIDs(:,1); ...
+        V(:,3) midIDs(:,3) midIDs(:,2); midIDs];
+end
 end
 function tf=inRing(X,A,B)
 [ib,ob]=inpolygon(X(:,1),X(:,2),B(:,1),B(:,2));[ia,oa]=inpolygon(X(:,1),X(:,2),A(:,1),A(:,2));tf=ib&~ob&~ia&~oa;

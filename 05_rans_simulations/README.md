@@ -28,6 +28,8 @@ Future evidence must include achieved wall resolution, iterative convergence, ta
 
 The original Euler wall edges determine the local tangential spacing. Every original `airfoil` node remains at its exact coordinates, including collinear subdivisions. Geometric shock refinement can add nodes inside an original edge, with the local Euler edge length used as the buffer around each shock footprint. The normal layer heights still follow the boundary-layer settings. Older configurations containing `WALL_SIZE` produce a warning and use the mesh-derived spacing.
 
+The triangular transition advances from the last quadrilateral layer toward the local Euler size. `TRANSITION_GROWTH_RATIO` bounds the proposed change in normal step between advancing fronts and limits how quickly that step varies along each front. When tangential redistribution fails, a valid strip with matching tangential nodes can continue the normal progression. In the remaining gap, the target scale grows as `h_N + (r - 1) max(0, d - delta_BL)`, where `h_N` is the last quadrilateral height and `d` is the distance to the wall. Up to five conforming passes split internal edges whose wall-normal projection exceeds 1.8 times that target. The two stitch boundaries and the triangles touching the Euler-side boundary are locked for these passes. The growth ratio is a target for the generated fronts. Connectivity and the fixed interface can still produce larger cell-to-cell ratios.
+
 MATLAB R2026a Update 3 verified exact wall anchor preservation for a synthetic unevenly subdivided octagon. With shock refinement disabled, the 24 source wall edges were reproduced exactly. Adding an obsolete `WALL_SIZE` setting yielded a byte-identical mesh. Two runs with geometric shock refinement on the local NACA0012 Euler mesh retained all 1,536 wall nodes and subdivided the following source edges:
 
 | Layers | First height | Cavity scales | Split wall edges | Added wall nodes | Retained Euler triangles |
@@ -61,3 +63,9 @@ generate_rans_mesh(fullfile('05_rans_simulations', 'RANS_Mesher', 'mesh.su2'), .
 ```
 
 Set `trialConfig` and `trialOutput` to the input configuration copy and fresh output path under the case's ignored `results/run_NNN/`. The NACA0012 source mesh used here is local and is excluded from publication.
+
+### Normal transition verification
+
+The local 38-layer case used `TRANSITION_GROWTH_RATIO = 1.1` and cavity scales 1.5 and 2. MATLAB advanced 31 triangular fronts, compared with two in the previous version. The final stitch was replayed on these saved fronts with the Euler-side triangle protection enabled. An independent SU2 reread confirmed identical geometry and connectivity for 87,570 quadrangles and 56,985 exterior triangles, together with identical markers and 2,305 unchanged first-triangle heights.
+
+The audit projects each triangle onto the local wall normal at its centroid and compares the larger to the smaller span across shared edges within 30 degrees of the local tangent. The internal 90th-percentile height ratio fell from 4.11 to 1.68, and the share above 2 fell from 23.1% to 7.2%. At the fixed Euler interface, the 90th percentile stayed at 2.29. The generated mesh grew from 186,561 to 286,291 elements. The full 70-layer path also passed the MATLAB geometry and topology checks. It retained one advancing front in its tighter residual gap and used the local stitch refinement.

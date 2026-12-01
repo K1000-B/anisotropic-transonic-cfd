@@ -6,6 +6,8 @@ Last updated: 2026-12-01.
 
 The standalone MATLAB mesher uses an elliptical cavity and derives tangential spacing from the Euler wall edges. On the local Euler mesh, the 38- and 70-layer conversions each preserved all original wall nodes and all triangles outside their prescribed cavities. [Settings, geometry checks and reproduction](../05_rans_simulations/README.md#standalone-euler-to-rans-mesher)
 
+The 38-layer case now uses more advancing fronts and conforming wall-normal edge refinement in the remaining gap. The audited internal 90th-percentile height ratio fell from 4.11 to 1.68, with the original first-triangle heights and exterior mesh preserved. [Normal transition verification](../05_rans_simulations/README.md#normal-transition-verification)
+
 ## Main integration
 
 The `refactor/mesh-adaptation-v2` implementation and current Euler case were merged into `main` with a merge commit. The merge preserves the workflow implementation, case inputs and per-case `results/run_NNN/` convention.
