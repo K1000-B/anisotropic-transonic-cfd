@@ -1,6 +1,14 @@
 # Project status and decisions
 
-Last updated: 2026-12-01.
+Last updated: 2026-12-08.
+
+## Solution-driven Euler-to-RANS remesher
+
+[rans_remesher.m](../05_rans_simulations/RANS_Mesher/rans_remesher.m) is the standalone MATLAB script that uses the Euler flow field to size the boundary layer and refine the wall around detected shocks. Run `rans_remesher` in a working directory containing the script, `mesh_euler.su2`, `flow.csv` and `rans_mesh.cfg`. The script writes `mesh_rans.su2` there and opens six figures when `PLOT_MESH = YES`. Qualification uses working copies under the ignored case results directory.
+
+The supplied CSV coordinates exactly match the Euler coordinates rounded to single precision. The old nearest-neighbor match exceeded its absolute tolerance at 69 points, with a maximum discrepancy of `3.60445e-6`. Matching the stored precision recovered all 51,413 point pairs without changing mesh coordinates. The display failure came from MATLAB interpreting `Selected` as a legend property. The transition uses the exposed cavity edges directly as constrained Delaunay boundaries, and cavity extraction keeps collinear wake edges in its polygon. The SU2, CSV and CFG inputs were preserved byte for byte.
+
+MATLAB R2026a Update 3 completed `RANS_Mesher/results/run_005` with 67,717 points, 65,519 triangles and 34,649 quadrilaterals. An independent read of the exported SU2 mesh recovered the exact coordinates and ordered connectivity of 64,133 retained Euler triangles and the original farfield marker. The audit checked positive cell areas, convex quadrilaterals, opposite incidence at every internal edge and the two simple marker loops. The cell areas recovered the domain area within `5.09e-11`. The 56 normal layers, 40 fan sectors, 1,985 wake cells, 1,346 transition triangles and six saved figures were verified. The local run retains the source and input snapshots, hashes, MATLAB audit and final outputs. The evidence is geometric and applies to the supplied case. RANS solver qualification remains pending.
 
 ## Standalone RANS mesher
 
