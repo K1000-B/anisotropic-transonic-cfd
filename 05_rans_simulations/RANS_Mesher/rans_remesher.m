@@ -821,26 +821,26 @@ fprintf('\nMesh written to %s\n',outputFile);
 
 if strcmpi(C.PLOT_MESH,'YES')
 
-    gray = [0.6,0.6,0.6];
-    green = [0,0.5,0.3];
-    blue = [0,0.3,0.8];
-    red = [0.8,0.2,0.2];
-    orange = [0.9,0.5,0];
-    cavityView = c*[-0.3,1+C.WAKE_LENGTH_RATIO+0.3,-0.5,0.5];
+    gray = [0.36,0.40,0.46];
+    green = [0.02,0.40,0.25];
+    blue = [0.08,0.25,0.70];
+    red = [0.78,0.16,0.20];
+    orange = [0.83,0.38,0.10];
+    cavityView = [-0.3,1+C.WAKE_LENGTH_RATIO+0.3,-0.5,0.5];
 
     % Figure 1: Euler mesh and shocks
 
-    figure('WindowStyle','docked');
+    figure('WindowStyle','docked','Color','w');
     hold on;
 
-    drawMesh(P,{T},gray,c*[-0.2,1.3,-0.3,0.3]);
+    drawMesh(P/c,{T},gray,[-0.2,1.3,-0.3,0.3]);
 
     for j = 1:2
 
         A = shock{j};
 
         if ~isempty(A)
-            plot(A(:,1),A(:,2),'r.-','LineWidth',2);
+            plot(A(:,1)/c,A(:,2)/c,'-','Color',red,'LineWidth',1.5);
         end
 
     end
@@ -849,18 +849,18 @@ if strcmpi(C.PLOT_MESH,'YES')
 
     % Figure 2: Boundary layer dimensions
 
-    figure('WindowStyle','docked');
+    figure('WindowStyle','docked','Color','w');
 
     subplot(2,1,1);
     hold on;
     grid on;
 
-    plot(P(upper,1)/c,hLocal{1},'b');
-    plot(P(lower,1)/c,hLocal{2},'r');
+    plot(P(upper,1)/c,hLocal{1},'Color',blue,'LineWidth',1.2);
+    plot(P(lower,1)/c,hLocal{2},'Color',red,'LineWidth',1.2);
 
-    yline(h1,'k--');
+    yline(h1,'k--','LineWidth',1.2);
 
-    set(gca,'YScale','log');
+    set(gca,'YScale','log','FontSize',11,'TickDir','out');
 
     xlabel('x/c');
     ylabel('First cell height [m]');
@@ -871,13 +871,14 @@ if strcmpi(C.PLOT_MESH,'YES')
     hold on;
     grid on;
 
-    plot(P(upper,1)/c,delta{1},'b');
-    plot(P(lower,1)/c,delta{2},'r');
+    plot(P(upper,1)/c,delta{1},'Color',blue,'LineWidth',1.2);
+    plot(P(lower,1)/c,delta{2},'Color',red,'LineWidth',1.2);
 
-    plot(P(upper,1)/c,deltaDesign{1},'b--');
-    plot(P(lower,1)/c,deltaDesign{2},'r--');
+    plot(P(upper,1)/c,deltaDesign{1},'--','Color',blue,'LineWidth',1.2);
+    plot(P(lower,1)/c,deltaDesign{2},'--','Color',red,'LineWidth',1.2);
 
-    yline(Hreal,'k--');
+    yline(Hreal,'k--','LineWidth',1.2);
+    set(gca,'FontSize',11,'TickDir','out');
 
     xlabel('x/c');
     ylabel('Thickness [m]');
@@ -888,31 +889,41 @@ if strcmpi(C.PLOT_MESH,'YES')
 
     % Figure 3: Boundary layer
 
-    figure('WindowStyle','docked');
-    drawMesh(V,{QB,TB},[green;green]);
+    figure('WindowStyle','docked','Color','w');
+    drawMesh(V/c,{QB,TB},[green;green]);
 
     title('Boundary layer and trailing edge fan');
 
     % Figure 4: Boundary layer and wake
 
-    figure('WindowStyle','docked');
-    drawMesh(V,{QB,TB,QW},[green;green;blue]);
+    figure('WindowStyle','docked','Color','w');
+    drawMesh(V/c,{QB,TB,QW},[green;green;blue]);
 
     title('Boundary layer and wake');
 
     % Figure 5: Euler cavity
 
-    figure('WindowStyle','docked');
-    drawMesh(P,{T(~remove,:),T(remove,:)},[gray;red],cavityView);
+    figure('WindowStyle','docked','Color','w');
+    drawMesh(P/c,{T(~remove,:),T(remove,:)},[gray;red],cavityView);
 
-    title('Euler cavity');
+    title('Euler cavity (removed cells in red)');
 
     % Figure 6: Final mesh
 
-    figure('WindowStyle','docked');
-    drawMesh(V,{TK,TT,TB,QB,QW},[gray;orange;green;green;blue],cavityView);
+    figure('WindowStyle','docked','Color','w');
+    drawMesh(V/c,{TK,TT,TB,QB,QW},[gray;orange;green;green;blue],cavityView);
 
     title('Final hybrid RANS mesh');
+
+    % The image uses one graphic object. Add line samples for its color key.
+    hold on;
+    legendColors = [gray;green;blue;orange];
+    legendLines = gobjects(4,1);
+    for j = 1:4
+        legendLines(j) = plot(nan,nan,'-','Color',legendColors(j,:),'LineWidth',2);
+    end
+    legend(legendLines,{'Retained Euler','Boundary layer and fan','Wake','Transition'},...
+        'Location','southoutside','Orientation','horizontal');
 
 end
 
@@ -1162,9 +1173,9 @@ if nargin<4
             lower(2)-padding(2),upper(2)+padding(2)];
 end
 
-% Draw the edges into a fixed-size image before sending it to the renderer.
-width = 1200;
-height = 480;
+% Draw at twice the display resolution so the lines can be smoothed on the CPU.
+width = 2400;
+height = 960;
 pixels = round(1+(P-view([1,3]))./[view(2)-view(1),view(4)-view(3)] ...
     .*[width-1,height-1]);
 bitmap = zeros(height,width,'uint8');
@@ -1202,12 +1213,28 @@ for j = 1:numel(cells)
     end
 end
 
-image('XData',view(1:2),'YData',view(3:4),'CData',bitmap,'CDataMapping','direct');
-colormap(gca,[1,1,1;colors]);
-set(gca,'YDir','normal','Layer','top');
+% Average each 2-by-2 block while keeping the display image indexed.
+topLeft = bitmap(1:2:end,1:2:end);
+bottomLeft = bitmap(2:2:end,1:2:end);
+topRight = bitmap(1:2:end,2:2:end);
+bottomRight = bitmap(2:2:end,2:2:end);
+samples = [topLeft(:),bottomLeft(:),topRight(:),bottomRight(:)];
+[combinations,~,pixelID] = unique(sort(samples,2),'rows');
+inks = [1,1,1;colors];
+palette = zeros(size(combinations,1),3);
+for k = 1:4
+    palette = palette+inks(double(combinations(:,k))+1,:);
+end
+displayImage = reshape(uint8(pixelID-1),height/2,width/2);
+
+image('XData',view(1:2),'YData',view(3:4),'CData',displayImage,'CDataMapping','direct');
+colormap(gca,palette/4);
+set(gca,'YDir','normal','Layer','top','FontSize',11,'TickDir','out');
 axis equal;
 xlim(view(1:2));
 ylim(view(3:4));
+xlabel('x/c');
+ylabel('y/c');
 
 end
 

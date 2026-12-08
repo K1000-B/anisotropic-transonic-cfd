@@ -12,6 +12,8 @@ MATLAB R2026a Update 3 completed `RANS_Mesher/results/run_005` with 67,717 point
 
 The display follow-up keeps the six figures in a shared tabbed container. Each of the five mesh views draws its visible edges into one 1,200-by-480 indexed image. The five images hold 2,880,000 bytes of indexed data in total, and zoom detail is limited by that resolution. The shock overlay and boundary-layer curves remain native MATLAB lines. MATLAB rendered and captured each figure individually in `RANS_Mesher/results/run_008`. A second run with normal visibility rendered each plot with all six tabs open and exited successfully. Both runs reproduced the previously qualified SU2 file byte for byte.
 
+The mesh views now rasterize at twice the display resolution and average each 2-by-2 pixel block on the CPU. The displayed images keep their 1,200-by-480 indexed format. The views use chord-normalized axes and the final hybrid plot includes a key for the four mesh regions. MATLAB rendered and saved all six figures with their tabs open in `RANS_Mesher/results/run_010`. The five indexed images still total 2,880,000 bytes, and the exported SU2 file matched the qualified mesh byte for byte.
+
 ## Standalone RANS mesher
 
 The standalone MATLAB mesher uses an elliptical cavity and derives tangential spacing from the Euler wall edges. On the local Euler mesh, the 38- and 70-layer conversions each preserved all original wall nodes and all triangles outside their prescribed cavities. [Settings, geometry checks and reproduction](../05_rans_simulations/README.md#standalone-euler-to-rans-mesher)
