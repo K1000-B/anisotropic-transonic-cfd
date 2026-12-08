@@ -911,18 +911,11 @@ if strcmpi(C.PLOT_MESH,'YES')
     % Figure 6: Final mesh
 
     figure('WindowStyle','docked','Color','w');
-    drawMesh(V/c,{TK,TT,TB,QB,QW},[gray;orange;green;green;blue],cavityView);
+    meshLines = drawMesh(V/c,{TK,TT,TB,QB,QW},[gray;orange;green;green;blue],cavityView);
 
     title('Final hybrid RANS mesh');
 
-    % The image uses one graphic object. Add line samples for its color key.
-    hold on;
-    legendColors = [gray;green;blue;orange];
-    legendLines = gobjects(4,1);
-    for j = 1:4
-        legendLines(j) = plot(nan,nan,'-','Color',legendColors(j,:),'LineWidth',2);
-    end
-    legend(legendLines,{'Retained Euler','Boundary layer and fan','Wake','Transition'},...
+    legend(meshLines([1,4,5,2]),{'Retained Euler','Boundary layer and fan','Wake','Transition'},...
         'Location','southoutside','Orientation','horizontal');
 
 end
@@ -1159,7 +1152,7 @@ end
 % DISPLAY MESH ELEMENTS
 % ======================================================================
 
-function drawMesh(P,cells,colors,view)
+function meshLines = drawMesh(P,cells,colors,view)
 
 if nargin<4
     ids = [];
@@ -1173,68 +1166,62 @@ if nargin<4
             lower(2)-padding(2),upper(2)+padding(2)];
 end
 
-% Draw at twice the display resolution so the lines can be smoothed on the CPU.
-width = 2400;
-height = 960;
-pixels = round(1+(P-view([1,3]))./[view(2)-view(1),view(4)-view(3)] ...
-    .*[width-1,height-1]);
-bitmap = zeros(height,width,'uint8');
-
+ax = gca;
+ax.UserData = P;
+meshLines = gobjects(numel(cells),1);
 for j = 1:numel(cells)
     T = cells{j};
     edges = zeros(0,2);
     for k = 1:size(T,2)
         edges = [edges;T(:,[k,mod(k,size(T,2))+1])];
     end
-    edges = unique(sort(edges,2),'rows');
-    a = pixels(edges(:,1),:);
-    b = pixels(edges(:,2),:);
-    visible = max(a(:,1),b(:,1))>=1 & min(a(:,1),b(:,1))<=width ...
-            & max(a(:,2),b(:,2))>=1 & min(a(:,2),b(:,2))<=height;
-    a = a(visible,:);
-    b = b(visible,:);
-
-    % Step along the longer pixel axis and stay within the image bounds.
-    for k = 1:size(a,1)
-        dx = b(k,1)-a(k,1);
-        dy = b(k,2)-a(k,2);
-        if abs(dx)>=abs(dy) && dx~=0
-            x = max(1,min(a(k,1),b(k,1))):min(width,max(a(k,1),b(k,1)));
-            y = round(a(k,2)+(x-a(k,1))*dy/dx);
-        elseif dy~=0
-            y = max(1,min(a(k,2),b(k,2))):min(height,max(a(k,2),b(k,2)));
-            x = round(a(k,1)+(y-a(k,2))*dx/dy);
-        else
-            x = a(k,1);
-            y = a(k,2);
-        end
-        inside = x>=1 & x<=width & y>=1 & y<=height;
-        bitmap(y(inside)+(x(inside)-1)*height) = j;
+    if ~isempty(edges)
+        % Keep interface edges first, then keep the longest interior edges.
+        [edges,~,id] = unique(sort(edges,2),'rows');
+        interior = accumarray(id,1)>1;
+        lengthSquared = sum((P(edges(:,2),:)-P(edges(:,1),:)).^2,2);
+        [~,order] = sortrows([interior,-lengthSquared]);
+        edges = edges(order,:);
     end
+    meshLines(j) = line(ax,nan,nan,'Color',colors(j,:),...
+        'Tag','MeshEdges','UserData',edges);
 end
 
-% Average each 2-by-2 block while keeping the display image indexed.
-topLeft = bitmap(1:2:end,1:2:end);
-bottomLeft = bitmap(2:2:end,1:2:end);
-topRight = bitmap(1:2:end,2:2:end);
-bottomRight = bitmap(2:2:end,2:2:end);
-samples = [topLeft(:),bottomLeft(:),topRight(:),bottomRight(:)];
-[combinations,~,pixelID] = unique(sort(samples,2),'rows');
-inks = [1,1,1;colors];
-palette = zeros(size(combinations,1),3);
-for k = 1:4
-    palette = palette+inks(double(combinations(:,k))+1,:);
-end
-displayImage = reshape(uint8(pixelID-1),height/2,width/2);
+set(ax,'Layer','top','FontSize',11,'TickDir','out');
+axis(ax,'equal');
+xlim(ax,view(1:2));
+ylim(ax,view(3:4));
+xlabel(ax,'x/c');
+ylabel(ax,'y/c');
+ax.XAxis.LimitsChangedFcn = @redrawMesh;
+ax.YAxis.LimitsChangedFcn = @redrawMesh;
+redrawMesh(ax.XAxis,[]);
 
-image('XData',view(1:2),'YData',view(3:4),'CData',displayImage,'CDataMapping','direct');
-colormap(gca,palette/4);
-set(gca,'YDir','normal','Layer','top','FontSize',11,'TickDir','out');
-axis equal;
-xlim(view(1:2));
-ylim(view(3:4));
-xlabel('x/c');
-ylabel('y/c');
+end
+
+function redrawMesh(ruler,~)
+
+ax = ruler.Parent;
+P = ax.UserData;
+meshLines = findobj(ax,'Type','line','Tag','MeshEdges');
+
+% Limit the number of displayed edges to keep the six figures responsive.
+limit = floor(12000/numel(meshLines));
+xBounds = ax.XLim;
+yBounds = ax.YLim;
+for j = 1:numel(meshLines)
+    edges = meshLines(j).UserData;
+    a = P(edges(:,1),:);
+    b = P(edges(:,2),:);
+    visible = max(a(:,1),b(:,1))>=xBounds(1) & min(a(:,1),b(:,1))<=xBounds(2) ...
+            & max(a(:,2),b(:,2))>=yBounds(1) & min(a(:,2),b(:,2))<=yBounds(2);
+    ids = find(visible,limit);
+
+    % NaNs separate the segments within a single MATLAB line object.
+    x = [a(ids,1),b(ids,1),nan(numel(ids),1)]';
+    y = [a(ids,2),b(ids,2),nan(numel(ids),1)]';
+    set(meshLines(j),'XData',x(:),'YData',y(:));
+end
 
 end
 
