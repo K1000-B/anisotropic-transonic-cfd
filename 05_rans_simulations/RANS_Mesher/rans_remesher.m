@@ -821,13 +821,19 @@ fprintf('\nMesh written to %s\n',outputFile);
 
 if strcmpi(C.PLOT_MESH,'YES')
 
+    gray = [0.6,0.6,0.6];
+    green = [0,0.5,0.3];
+    blue = [0,0.3,0.8];
+    red = [0.8,0.2,0.2];
+    orange = [0.9,0.5,0];
+    cavityView = c*[-0.3,1+C.WAKE_LENGTH_RATIO+0.3,-0.5,0.5];
+
     % Figure 1: Euler mesh and shocks
 
-    figure(1);
+    figure('WindowStyle','docked');
     hold on;
-    axis equal;
 
-    drawMesh(P,T,[0.6,0.6,0.6]);
+    drawMesh(P,{T},gray,c*[-0.2,1.3,-0.3,0.3]);
 
     for j = 1:2
 
@@ -841,12 +847,9 @@ if strcmpi(C.PLOT_MESH,'YES')
 
     title('Euler mesh and detected shocks');
 
-    xlim(c*[-0.2,1.3]);
-    ylim(c*[-0.3,0.3]);
-
     % Figure 2: Boundary layer dimensions
 
-    figure(2);
+    figure('WindowStyle','docked');
 
     subplot(2,1,1);
     hold on;
@@ -885,58 +888,31 @@ if strcmpi(C.PLOT_MESH,'YES')
 
     % Figure 3: Boundary layer
 
-    figure(3);
-    hold on;
-    axis equal;
-
-    drawMesh(V,QB,[0,0.5,0.3]);
-    drawMesh(V,TB,[0,0.5,0.3]);
+    figure('WindowStyle','docked');
+    drawMesh(V,{QB,TB},[green;green]);
 
     title('Boundary layer and trailing edge fan');
 
     % Figure 4: Boundary layer and wake
 
-    figure(4);
-    hold on;
-    axis equal;
-
-    drawMesh(V,QB,[0,0.5,0.3]);
-    drawMesh(V,TB,[0,0.5,0.3]);
-    drawMesh(V,QW,[0,0.3,0.8]);
+    figure('WindowStyle','docked');
+    drawMesh(V,{QB,TB,QW},[green;green;blue]);
 
     title('Boundary layer and wake');
 
     % Figure 5: Euler cavity
 
-    figure(5);
-    hold on;
-    axis equal;
-
-    drawMesh(P,T(~remove,:),[0.6,0.6,0.6]);
-
-    drawMesh(P,T(remove,:),[0.8,0.2,0.2]);
+    figure('WindowStyle','docked');
+    drawMesh(P,{T(~remove,:),T(remove,:)},[gray;red],cavityView);
 
     title('Euler cavity');
 
-    xlim(c*[-0.3,1+C.WAKE_LENGTH_RATIO+0.3]);
-    ylim(c*[-0.5,0.5]);
-
     % Figure 6: Final mesh
 
-    figure(6);
-    hold on;
-    axis equal;
-
-    drawMesh(V,TK,[0.6,0.6,0.6]);
-    drawMesh(V,TT,[0.9,0.5,0]);
-    drawMesh(V,TB,[0,0.5,0.3]);
-    drawMesh(V,QB,[0,0.5,0.3]);
-    drawMesh(V,QW,[0,0.3,0.8]);
+    figure('WindowStyle','docked');
+    drawMesh(V,{TK,TT,TB,QB,QW},[gray;orange;green;green;blue],cavityView);
 
     title('Final hybrid RANS mesh');
-
-    xlim(c*[-0.3,1+C.WAKE_LENGTH_RATIO+0.3]);
-    ylim(c*[-0.5,0.5]);
 
 end
 
@@ -1172,16 +1148,66 @@ end
 % DISPLAY MESH ELEMENTS
 % ======================================================================
 
-function drawMesh(P,T,color)
+function drawMesh(P,cells,colors,view)
 
-if isempty(T)
-    return;
+if nargin<4
+    ids = [];
+    for j = 1:numel(cells)
+        ids = [ids;cells{j}(:)];
+    end
+    lower = min(P(ids,:),[],1);
+    upper = max(P(ids,:),[],1);
+    padding = 0.03*(upper-lower);
+    view = [lower(1)-padding(1),upper(1)+padding(1),...
+            lower(2)-padding(2),upper(2)+padding(2)];
 end
 
-patch('Vertices',P,...
-      'Faces',T,...
-      'FaceColor','none',...
-      'EdgeColor',color);
+% Draw the edges into a fixed-size image before sending it to the renderer.
+width = 1200;
+height = 480;
+pixels = round(1+(P-view([1,3]))./[view(2)-view(1),view(4)-view(3)] ...
+    .*[width-1,height-1]);
+bitmap = zeros(height,width,'uint8');
+
+for j = 1:numel(cells)
+    T = cells{j};
+    edges = zeros(0,2);
+    for k = 1:size(T,2)
+        edges = [edges;T(:,[k,mod(k,size(T,2))+1])];
+    end
+    edges = unique(sort(edges,2),'rows');
+    a = pixels(edges(:,1),:);
+    b = pixels(edges(:,2),:);
+    visible = max(a(:,1),b(:,1))>=1 & min(a(:,1),b(:,1))<=width ...
+            & max(a(:,2),b(:,2))>=1 & min(a(:,2),b(:,2))<=height;
+    a = a(visible,:);
+    b = b(visible,:);
+
+    % Step along the longer pixel axis and stay within the image bounds.
+    for k = 1:size(a,1)
+        dx = b(k,1)-a(k,1);
+        dy = b(k,2)-a(k,2);
+        if abs(dx)>=abs(dy) && dx~=0
+            x = max(1,min(a(k,1),b(k,1))):min(width,max(a(k,1),b(k,1)));
+            y = round(a(k,2)+(x-a(k,1))*dy/dx);
+        elseif dy~=0
+            y = max(1,min(a(k,2),b(k,2))):min(height,max(a(k,2),b(k,2)));
+            x = round(a(k,1)+(y-a(k,2))*dx/dy);
+        else
+            x = a(k,1);
+            y = a(k,2);
+        end
+        inside = x>=1 & x<=width & y>=1 & y<=height;
+        bitmap(y(inside)+(x(inside)-1)*height) = j;
+    end
+end
+
+image('XData',view(1:2),'YData',view(3:4),'CData',bitmap,'CDataMapping','direct');
+colormap(gca,[1,1,1;colors]);
+set(gca,'YDir','normal','Layer','top');
+axis equal;
+xlim(view(1:2));
+ylim(view(3:4));
 
 end
 
